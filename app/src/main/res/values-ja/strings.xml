@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ProcInfo</string>
+    <string name="screen_title">ProcInfo</string>
+    <string name="screen_subtitle">端末で読み取り可能な proc 情報を動的に一覧表示します。</string>
+    <string name="button_refresh">再読込</string>
+    <string name="button_export_all">一括保存</string>
+    <string name="button_language">言語</string>
+    <string name="search_hint">proc項目を検索</string>
+    <string name="status_loading">proc項目を検索しています…</string>
+    <string name="status_count">表示 %1$d / 検出 %2$d 項目</string>
+    <string name="status_empty">表示できる項目がありません。再読込してください。</string>
+    <string name="status_no_search_results">一致する項目がありません。</string>
+    <string name="group_proc">システム情報　/proc</string>
+    <string name="group_self">アプリのプロセス情報　/proc/self</string>
+    <string name="group_attr">セキュリティ属性　/proc/self/attr</string>
+    <string name="group_proc_description">端末・カーネルが公開しているシステム情報</string>
+    <string name="group_self_description">このアプリ自身のプロセスに関する情報</string>
+    <string name="group_attr_description">現在のプロセスに適用されているセキュリティ属性</string>
+    <string name="entry_row_format">%1$s\n%2$s</string>
+    <string name="root_enabled">root読み取りが有効です</string>
+    <string name="root_required_message">読み取り失敗…root権限が必要です</string>
+    <string name="read_failed">読み取りに失敗しました</string>
+    <string name="copy_done">コピーしました</string>
+    <string name="copy_failed">コピーできませんでした</string>
+    <string name="dialog_copy">コピー</string>
+    <string name="dialog_save">保存</string>
+    <string name="dialog_screenshot">スクショ</string>
+    <string name="dialog_close">閉じる</string>
+    <string name="loading_refresh">proc項目を検索しています</string>
+    <string name="loading_read">読み取り中です</string>
+    <string name="loading_save">保存しています</string>
+    <string name="loading_export">proc情報を収集中です</string>
+    <string name="content_truncated">ファイルサイズ上限に達したため、以降の内容を省略しました。</string>
+    <string name="save_done">保存しました：%1$s</string>
+    <string name="save_failed">保存に失敗しました</string>
+    <string name="screenshot_done">スクリーンショットを保存しました：%1$s</string>
+    <string name="screenshot_failed">スクリーンショットを保存できませんでした</string>
+    <string name="export_done">%1$s を保存しました（成功 %2$d／失敗 %3$d）</string>
+    <string name="export_failed">一括保存に失敗しました</string>
+    <string name="storage_permission_denied">保存にはストレージ権限が必要です</string>
+    <string name="language_title">アプリの言語</string>
+    <string-array name="language_options">
+        <item>端末の設定に従う</item>
+        <item>日本語</item>
+        <item>English</item>
+    </string-array>
+</resources>
