@@ -1,33 +1,32 @@
 package com.coara.proc;
 
 public final class ProcInfoNative {
+    private static final boolean LIBRARY_LOADED;
+
     static {
-        System.loadLibrary("proc");
+        boolean loaded;
+        try {
+            System.loadLibrary("proc");
+            loaded = true;
+        } catch (LinkageError e) {
+            loaded = false;
+        }
+        LIBRARY_LOADED = loaded;
     }
 
     private ProcInfoNative() {
     }
-    public static native String getProcVersion();
-    public static native String getProcCPUInfo();
-    public static native String getProcMemInfo();
-    public static native String getProcSelfStatus();
-    public static native String getProcSelfMaps();
-    public static native String getProcSelfMountinfo();
-    public static native String getProcSelfMounts();
-    public static native String getProcSelfMountstats();
-    public static native String getProcSelfIO();
-    public static native String getProcSelfLimits();
-    public static native String getProcSelfOomScore();
-    public static native String getProcSelfOomAdj();
-    public static native String getProcSelfOomScoreAdj();
-    public static native String getProcSelfSched();
-    public static native String getProcSelfSchedBoost();
-    public static native String getProcSelfSchedBoostPeriodMs();
-    public static native String getProcSelfSchedGroupId();
-    public static native String getProcSelfSchedInitTaskLoad();
-    public static native String getProcSelfSchedWakeUpIdle();
-    public static native String getProcSelfSchedstat();
-    public static native String getProcSelfSmap();
-    public static native String getProcSelfAuxvSummary();
-    public static native String readProcFile(String path);
+
+    public static String getProcSelfAuxvSummarySafe() {
+        if (!LIBRARY_LOADED) {
+            return null;
+        }
+        try {
+            return getProcSelfAuxvSummary();
+        } catch (LinkageError e) {
+            return null;
+        }
+    }
+
+    private static native String getProcSelfAuxvSummary();
 }
