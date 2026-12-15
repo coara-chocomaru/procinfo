@@ -17,7 +17,7 @@
     <string name="group_proc_description">System information exposed by the device and kernel</string>
     <string name="group_self_description">Information about this app's own process</string>
     <string name="group_attr_description">Security attributes applied to the current process</string>
-    <string name="entry_row_format">%1$s\n%2$s</string>
+    <string name="entry_row_format">%1$s&#10;%2$s</string>
     <string name="root_enabled">Root reading is enabled</string>
     <string name="root_required_message">Read failed…root access required</string>
     <string name="read_failed">Unable to read this entry</string>
