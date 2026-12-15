@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ProcInfo</string>
+    <string name="screen_title">ProcInfo</string>
+    <string name="screen_subtitle">Dynamically lists proc information readable on this device.</string>
+    <string name="button_refresh">Refresh</string>
+    <string name="button_export_all">Export all</string>
+    <string name="button_language">Language</string>
+    <string name="search_hint">Search proc entries</string>
+    <string name="status_loading">Discovering proc entries…</string>
+    <string name="status_count">Showing %1$d / found %2$d entries</string>
+    <string name="status_empty">No entries are available. Refresh to try again.</string>
+    <string name="status_no_search_results">No matching entries.</string>
+    <string name="group_proc">System information　/proc</string>
+    <string name="group_self">App process information　/proc/self</string>
+    <string name="group_attr">Security attributes　/proc/self/attr</string>
+    <string name="group_proc_description">System information exposed by the device and kernel</string>
+    <string name="group_self_description">Information about this app's own process</string>
+    <string name="group_attr_description">Security attributes applied to the current process</string>
+    <string name="entry_row_format">%1$s\n%2$s</string>
+    <string name="root_enabled">Root reading is enabled</string>
+    <string name="root_required_message">Read failed…root access required</string>
+    <string name="read_failed">Unable to read this entry</string>
+    <string name="copy_done">Copied</string>
+    <string name="copy_failed">Unable to copy</string>
+    <string name="dialog_copy">Copy</string>
+    <string name="dialog_save">Save</string>
+    <string name="dialog_screenshot">Screenshot</string>
+    <string name="dialog_close">Close</string>
+    <string name="loading_refresh">Discovering proc entries</string>
+    <string name="loading_read">Reading</string>
+    <string name="loading_save">Saving</string>
+    <string name="loading_export">Collecting proc information</string>
+    <string name="content_truncated">The file size limit was reached; remaining content was omitted.</string>
+    <string name="save_done">Saved: %1$s</string>
+    <string name="save_failed">Unable to save</string>
+    <string name="screenshot_done">Screenshot saved: %1$s</string>
+    <string name="screenshot_failed">Unable to save screenshot</string>
+    <string name="export_done">Saved %1$s (success %2$d / failed %3$d)</string>
+    <string name="export_failed">Unable to export proc information</string>
+    <string name="storage_permission_denied">Storage permission is required to save files</string>
+    <string name="language_title">App language</string>
+    <string-array name="language_options">
+        <item>Follow device language</item>
+        <item>日本語</item>
+        <item>English</item>
+    </string-array>
+</resources>
