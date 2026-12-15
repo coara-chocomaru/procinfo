@@ -28,9 +28,5 @@
             </intent-filter>
         </activity>
 
-        <service
-            android:name=".ProcInfoService"
-            android:exported="false" />
-
     </application>
 </manifest>
