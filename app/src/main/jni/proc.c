@@ -4,10 +4,10 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdarg.h>
-#include <ctype.h>
 
 #define READ_CHUNK_SIZE 8192
 #define INITIAL_TEXT_CAPACITY 4096
+#define MAX_AUXV_SIZE (1024 * 1024)
 #define UNUSED(x) (void)(x)
 
 #ifndef AT_NULL
@@ -99,10 +99,18 @@ static int appendFormatted(char **buffer, size_t *capacity, size_t *length, cons
         return 0;
     }
 
+    if ((size_t)needed > SIZE_MAX - *length - 1) {
+        va_end(args);
+        return 0;
+    }
     size_t required = *length + (size_t)needed + 1;
     if (required > *capacity) {
         size_t newCapacity = (*capacity == 0) ? INITIAL_TEXT_CAPACITY : *capacity;
         while (newCapacity < required) {
+            if (newCapacity > SIZE_MAX / 2) {
+                newCapacity = required;
+                break;
+            }
             newCapacity *= 2;
         }
         char *newBuffer = (char *)realloc(*buffer, newCapacity);
@@ -150,44 +158,6 @@ static const char *getAuxTypeName(unsigned long type) {
     }
 }
 
-static char *readFileContent(const char *filePath) {
-    FILE *fp = fopen(filePath, "rb");
-    if (!fp) return NULL;
-
-    size_t capacity = READ_CHUNK_SIZE + 1;
-    char *buffer = (char *)malloc(capacity);
-    if (buffer == NULL) {
-        fclose(fp);
-        return NULL;
-    }
-
-    size_t totalRead = 0;
-    for (;;) {
-        size_t room = capacity - totalRead - 1;
-        if (room < READ_CHUNK_SIZE) {
-            capacity *= 2;
-            char *newBuffer = (char *)realloc(buffer, capacity);
-            if (newBuffer == NULL) {
-                free(buffer);
-                fclose(fp);
-                return NULL;
-            }
-            buffer = newBuffer;
-            room = capacity - totalRead - 1;
-        }
-
-        size_t bytesRead = fread(buffer + totalRead, 1, room, fp);
-        totalRead += bytesRead;
-        if (bytesRead == 0) {
-            break;
-        }
-    }
-
-    buffer[totalRead] = '\0';
-    fclose(fp);
-    return buffer;
-}
-
 static unsigned char *readBinaryFileContent(const char *filePath, size_t *outSize) {
     FILE *fp = fopen(filePath, "rb");
     if (!fp) return NULL;
@@ -202,19 +172,33 @@ static unsigned char *readBinaryFileContent(const char *filePath, size_t *outSiz
     size_t totalRead = 0;
     for (;;) {
         if (totalRead == capacity) {
-            capacity *= 2;
-            unsigned char *newBuffer = (unsigned char *)realloc(buffer, capacity);
+            if (capacity >= MAX_AUXV_SIZE) {
+                free(buffer);
+                fclose(fp);
+                return NULL;
+            }
+            size_t nextCapacity = capacity * 2;
+            if (nextCapacity > MAX_AUXV_SIZE) {
+                nextCapacity = MAX_AUXV_SIZE;
+            }
+            unsigned char *newBuffer = (unsigned char *)realloc(buffer, nextCapacity);
             if (newBuffer == NULL) {
                 free(buffer);
                 fclose(fp);
                 return NULL;
             }
             buffer = newBuffer;
+            capacity = nextCapacity;
         }
 
         size_t bytesRead = fread(buffer + totalRead, 1, capacity - totalRead, fp);
         totalRead += bytesRead;
         if (bytesRead == 0) {
+            if (ferror(fp)) {
+                free(buffer);
+                fclose(fp);
+                return NULL;
+            }
             break;
         }
     }
@@ -226,147 +210,6 @@ static unsigned char *readBinaryFileContent(const char *filePath, size_t *outSiz
 
 static int appendString(char **buffer, size_t *capacity, size_t *length, const char *text) {
     return appendFormatted(buffer, capacity, length, "%s", text);
-}
-
-static int appendHexBytes(char **buffer, size_t *capacity, size_t *length, const unsigned char *data, size_t count) {
-    for (size_t i = 0; i < count; ++i) {
-        if (!appendFormatted(buffer, capacity, length, "%02x", data[i])) return 0;
-        if (i + 1 < count && !appendString(buffer, capacity, length, " ")) return 0;
-    }
-    return 1;
-}
-
-static size_t boundedStringLength(const char *text, size_t maxLen) {
-    size_t n = 0;
-    while (n < maxLen && text[n] != '\0') {
-        ++n;
-    }
-    return n;
-}
-
-static void sanitizeAscii(char *text, size_t len) {
-    for (size_t i = 0; i < len; ++i) {
-        if (!isprint((unsigned char)text[i])) {
-            text[i] = '?';
-        }
-    }
-}
-
-static jstring readTextProcFile(JNIEnv *env, const char *path) {
-    char *tmp = readFileContent(path);
-    if (!tmp) {
-        char err[256];
-        snprintf(err, sizeof(err), "Error reading %s", path);
-        return newUtf(env, err);
-    }
-    jstring result = newUtf(env, tmp);
-    free(tmp);
-    return result;
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcVersion(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/version");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcCPUInfo(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/cpuinfo");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcMemInfo(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/meminfo");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfStatus(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/status");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfMaps(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/maps");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfMountinfo(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/mountinfo");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfMounts(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/mounts");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfMountstats(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/mountstats");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfIO(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/io");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfLimits(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/limits");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfOomScore(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/oom_score");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfOomAdj(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/oom_adj");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfOomScoreAdj(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/oom_score_adj");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfSched(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/sched");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfSchedBoost(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/sched_boost");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfSchedBoostPeriodMs(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/sched_boost_period_ms");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfSchedGroupId(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/sched_group_id");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfSchedInitTaskLoad(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/sched_init_task_load");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfSchedWakeUpIdle(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/sched_wake_up_idle");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfSchedstat(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/schedstat");
-}
-
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfSmap(JNIEnv *env, jclass clazz) {
-    UNUSED(clazz);
-    return readTextProcFile(env, "/proc/self/smaps");
 }
 
 JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfAuxvSummary(JNIEnv *env, jclass clazz) {
@@ -420,26 +263,8 @@ JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_getProcSelfAuxvSumm
             break;
         }
 
-        if (type == AT_PLATFORM || type == AT_EXECFN || type == AT_BASE_PLATFORM) {
-            const char *str = (const char *)(uintptr_t)value;
-            if (str != NULL) {
-                char preview[512];
-                size_t n = boundedStringLength(str, sizeof(preview) - 1);
-                memcpy(preview, str, n);
-                preview[n] = '\0';
-                sanitizeAscii(preview, n);
-                if (!appendFormatted(&out, &capacity, &length, "%5zu | %-17s | 0x%0*lx  \"%s\"\n", i, typeLabel, (int)(wordSize * 2), value, preview)) goto auxv_fail;
-            } else {
-                if (!appendFormatted(&out, &capacity, &length, "%5zu | %-17s | 0x%0*lx\n", i, typeLabel, (int)(wordSize * 2), value)) goto auxv_fail;
-            }
-            continue;
-        }
-
-        if (type == AT_RANDOM) {
-            const unsigned char *randomBytes = (const unsigned char *)(uintptr_t)value;
-            if (!appendFormatted(&out, &capacity, &length, "%5zu | %-17s | 0x%0*lx  [16 bytes] ", i, typeLabel, (int)(wordSize * 2), value)) goto auxv_fail;
-            if (!appendHexBytes(&out, &capacity, &length, randomBytes, 16)) goto auxv_fail;
-            if (!appendString(&out, &capacity, &length, "\n")) goto auxv_fail;
+        if (type == AT_PLATFORM || type == AT_EXECFN || type == AT_BASE_PLATFORM || type == AT_RANDOM) {
+            if (!appendFormatted(&out, &capacity, &length, "%5zu | %-17s | 0x%0*lx (address; not dereferenced)\n", i, typeLabel, (int)(wordSize * 2), value)) goto auxv_fail;
             continue;
         }
 
@@ -462,22 +287,3 @@ auxv_fail:
     return newUtf(env, "Error building /proc/self/auxv summary");
 }
 
-JNIEXPORT jstring JNICALL Java_com_coara_proc_ProcInfoNative_readProcFile(JNIEnv *env, jclass clazz, jstring path) {
-    UNUSED(clazz);
-    if (path == NULL) {
-        return newUtf(env, "Error: invalid path");
-    }
-    const char *cpath = (*env)->GetStringUTFChars(env, path, NULL);
-    if (cpath == NULL) return newUtf(env, "Error: invalid path");
-    char *tmp = readFileContent(cpath);
-    if (!tmp) {
-        char errMsg[512];
-        snprintf(errMsg, sizeof(errMsg), "Error reading %s", cpath);
-        (*env)->ReleaseStringUTFChars(env, path, cpath);
-        return newUtf(env, errMsg);
-    }
-    jstring result = newUtf(env, tmp);
-    free(tmp);
-    (*env)->ReleaseStringUTFChars(env, path, cpath);
-    return result;
-}
