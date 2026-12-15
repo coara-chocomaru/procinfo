@@ -13,12 +13,10 @@ android {
         targetSdk 36
         versionCode 6
         versionName '1.2'
-        multiDexEnabled true
-
         externalNativeBuild {
             ndkBuild {
                 arguments 'APP_PLATFORM=android-24'
-                cppFlags '-O2'
+                cFlags '-O2 -fvisibility=hidden'
             }
         }
     }
@@ -50,18 +48,11 @@ android {
 
     buildFeatures {
         viewBinding true
-        aidl true
     }
 
     externalNativeBuild {
         ndkBuild {
             path file('src/main/jni/Android.mk')
-        }
-    }
-
-    sourceSets {
-        main {
-            aidl.srcDirs = ['src/main/aidl']
         }
     }
 
