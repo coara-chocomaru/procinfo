@@ -4,6 +4,10 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdarg.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <limits.h>
+#include <errno.h>
 
 #define READ_CHUNK_SIZE 8192
 #define INITIAL_TEXT_CAPACITY 4096
@@ -287,3 +291,114 @@ auxv_fail:
     return newUtf(env, "Error building /proc/self/auxv summary");
 }
 
+
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+
+#define MAX_PROC_DIRECTORY_ENTRIES 4096
+
+JNIEXPORT jobjectArray JNICALL Java_com_coara_proc_ProcInfoNative_listRegularFiles(JNIEnv *env, jclass clazz, jstring directoryString) {
+    UNUSED(clazz);
+
+    if (directoryString == NULL) {
+        return NULL;
+    }
+
+    const char *directory = (*env)->GetStringUTFChars(env, directoryString, NULL);
+    if (directory == NULL) {
+        return NULL;
+    }
+
+    DIR *stream = opendir(directory);
+    if (stream == NULL) {
+        int openError = errno;
+        (*env)->ReleaseStringUTFChars(env, directoryString, directory);
+        if (openError == ENOENT || openError == ENOTDIR) {
+            jclass stringClass = (*env)->FindClass(env, "java/lang/String");
+            if (stringClass == NULL) {
+                return NULL;
+            }
+            return (*env)->NewObjectArray(env, 0, stringClass, NULL);
+        }
+        return NULL;
+    }
+
+    char **paths = (char **)calloc(MAX_PROC_DIRECTORY_ENTRIES, sizeof(char *));
+    if (paths == NULL) {
+        closedir(stream);
+        (*env)->ReleaseStringUTFChars(env, directoryString, directory);
+        return NULL;
+    }
+
+    size_t count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(stream)) != NULL && count < MAX_PROC_DIRECTORY_ENTRIES) {
+        if (entry->d_name[0] == '.' && (entry->d_name[1] == '\0' || (entry->d_name[1] == '.' && entry->d_name[2] == '\0'))) {
+            continue;
+        }
+
+        char fullPath[PATH_MAX];
+        int written = snprintf(fullPath, sizeof(fullPath), "%s/%s", directory, entry->d_name);
+        if (written < 0 || (size_t)written >= sizeof(fullPath)) {
+            continue;
+        }
+
+        struct stat status;
+        int isRegular = 0;
+        if (stat(fullPath, &status) == 0) {
+            isRegular = S_ISREG(status.st_mode) ? 1 : 0;
+        } else {
+#ifdef DT_REG
+            if (entry->d_type == DT_REG) {
+                isRegular = 1;
+            }
+#endif
+        }
+
+        if (!isRegular) {
+            continue;
+        }
+
+        size_t length = strlen(fullPath);
+        char *storedPath = (char *)malloc(length + 1);
+        if (storedPath == NULL) {
+            break;
+        }
+        memcpy(storedPath, fullPath, length + 1);
+        paths[count++] = storedPath;
+    }
+
+    closedir(stream);
+    (*env)->ReleaseStringUTFChars(env, directoryString, directory);
+
+    jclass stringClass = (*env)->FindClass(env, "java/lang/String");
+    if (stringClass == NULL) {
+        for (size_t i = 0; i < count; ++i) free(paths[i]);
+        free(paths);
+        return NULL;
+    }
+
+    jobjectArray result = (*env)->NewObjectArray(env, (jsize)count, stringClass, NULL);
+    if (result == NULL) {
+        for (size_t i = 0; i < count; ++i) free(paths[i]);
+        free(paths);
+        return NULL;
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        jstring value = (*env)->NewStringUTF(env, paths[i]);
+        if (value == NULL) {
+            for (size_t j = 0; j < count; ++j) free(paths[j]);
+            free(paths);
+            return NULL;
+        }
+        (*env)->SetObjectArrayElement(env, result, (jsize)i, value);
+        (*env)->DeleteLocalRef(env, value);
+    }
+
+    for (size_t i = 0; i < count; ++i) free(paths[i]);
+    free(paths);
+    return result;
+}
