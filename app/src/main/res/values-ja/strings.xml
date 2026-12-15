@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">ProcInfo</string>
     <string name="screen_title">ProcInfo</string>
-    <string name="screen_subtitle">/proc・/proc/self・/proc/self/attr 直下の通常データ項目を動的に一覧表示します。読み取りにroot権限が必要な項目も一覧から除外せず、開いたときにroot権限を要求します。</string>
+    <string name="screen_subtitle">/proc・/proc/self・/proc/self/attr 内を動的に一覧表示します。一部の項目にはroot権限が必要です。</string>
     <string name="button_refresh">再読込</string>
     <string name="button_export_all">一括保存</string>
     <string name="button_language">言語</string>
@@ -15,8 +15,8 @@
     <string name="group_proc">システム情報　/proc</string>
     <string name="group_self">アプリのプロセス情報　/proc/self</string>
     <string name="group_attr">セキュリティ属性　/proc/self/attr</string>
-    <string name="group_proc_description">端末・カーネルが公開しているデータ項目。読み取り権限の有無では一覧から除外しません。</string>
-    <string name="group_self_description">このアプリ自身のプロセスに関するデータ項目。読み取り権限の有無では一覧から除外しません。</string>
+    <string name="group_proc_description">端末・カーネルが公開しているデータ項目</string>
+    <string name="group_self_description">このアプリ自身のプロセスに関するデータ項目</string>
     <string name="group_attr_description">現在のプロセスのセキュリティ属性ディレクトリ内のデータ項目</string>
     <string name="entry_row_format">%1$s&#10;%2$s</string>
     <string name="root_enabled">root読み取りが有効です</string>
