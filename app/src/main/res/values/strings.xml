@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">ProcInfo</string>
     <string name="screen_title">ProcInfo</string>
-    <string name="screen_subtitle">Dynamically lists proc information readable on this device.</string>
+    <string name="screen_subtitle">Dynamically lists regular data entries in /proc, /proc/self and /proc/self/attr. Entries remain visible when reading requires root; opening a protected entry requests root access.</string>
     <string name="button_refresh">Refresh</string>
     <string name="button_export_all">Export all</string>
     <string name="button_language">Language</string>
@@ -11,16 +11,18 @@
     <string name="status_count">Showing %1$d / found %2$d entries</string>
     <string name="status_empty">No entries are available. Refresh to try again.</string>
     <string name="status_no_search_results">No matching entries.</string>
+    <string name="status_partial_discovery">Some directories could not be listed. Root access may be required: %1$s</string>
     <string name="group_proc">System information　/proc</string>
     <string name="group_self">App process information　/proc/self</string>
     <string name="group_attr">Security attributes　/proc/self/attr</string>
-    <string name="group_proc_description">System information exposed by the device and kernel</string>
-    <string name="group_self_description">Information about the current app process</string>
-    <string name="group_attr_description">Security attributes applied to the current process</string>
+    <string name="group_proc_description">Regular data entries exposed by the device and kernel. Read permissions do not affect whether an entry is listed.</string>
+    <string name="group_self_description">Regular data entries for the current app process. Read permissions do not affect whether an entry is listed.</string>
+    <string name="group_attr_description">Regular data entries in the current process security attribute directory.</string>
     <string name="entry_row_format">%1$s&#10;%2$s</string>
     <string name="root_enabled">Root reading is enabled</string>
     <string name="root_required_message">Read failed…root access required</string>
     <string name="read_failed">Unable to read this entry</string>
+    <string name="read_stream_not_supported">This entry is a blocking kernel message stream. Reading is disabled to prevent the app from hanging.</string>
     <string name="copy_done">Copied</string>
     <string name="copy_failed">Unable to copy</string>
     <string name="dialog_copy">Copy</string>
