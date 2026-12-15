@@ -15,7 +15,7 @@
     <string name="group_self">App process information　/proc/self</string>
     <string name="group_attr">Security attributes　/proc/self/attr</string>
     <string name="group_proc_description">System information exposed by the device and kernel</string>
-    <string name="group_self_description">Information about this app's own process</string>
+    <string name="group_self_description">Information about the current app process</string>
     <string name="group_attr_description">Security attributes applied to the current process</string>
     <string name="entry_row_format">%1$s&#10;%2$s</string>
     <string name="root_enabled">Root reading is enabled</string>
