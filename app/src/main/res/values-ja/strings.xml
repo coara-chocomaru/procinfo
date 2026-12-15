@@ -17,7 +17,7 @@
     <string name="group_proc_description">端末・カーネルが公開しているシステム情報</string>
     <string name="group_self_description">このアプリ自身のプロセスに関する情報</string>
     <string name="group_attr_description">現在のプロセスに適用されているセキュリティ属性</string>
-    <string name="entry_row_format">%1$s\n%2$s</string>
+    <string name="entry_row_format">%1$s&#10;%2$s</string>
     <string name="root_enabled">root読み取りが有効です</string>
     <string name="root_required_message">読み取り失敗…root権限が必要です</string>
     <string name="read_failed">読み取りに失敗しました</string>
