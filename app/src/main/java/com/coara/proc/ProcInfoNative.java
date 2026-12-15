@@ -23,10 +23,23 @@ public final class ProcInfoNative {
         }
         try {
             return getProcSelfAuxvSummary();
-        } catch (LinkageError e) {
+        } catch (LinkageError | RuntimeException e) {
+            return null;
+        }
+    }
+
+    public static String[] listRegularFilesSafe(String directory) {
+        if (!LIBRARY_LOADED || directory == null) {
+            return null;
+        }
+        try {
+            return listRegularFiles(directory);
+        } catch (LinkageError | RuntimeException e) {
             return null;
         }
     }
 
     private static native String getProcSelfAuxvSummary();
+
+    private static native String[] listRegularFiles(String directory);
 }

@@ -63,6 +63,7 @@ public class MainActivity extends Activity {
     private ProcFileRepository repository;
     private AlertDialog loadingDialog;
     private List<ProcFileRepository.ProcFileEntry> allEntries = new ArrayList<>();
+    private List<String> unavailableDirectories = new ArrayList<>();
     private DialogSession currentDialogSession;
     private Runnable pendingStorageAction;
     private boolean busy;
@@ -118,15 +119,17 @@ public class MainActivity extends Activity {
         setBusy(true);
         showLoadingDialog(getString(R.string.loading_refresh));
         executor.execute(() -> {
-            List<ProcFileRepository.ProcFileEntry> discovered;
+            ProcFileRepository.DiscoveryResult discovered;
             try {
                 discovered = repository.discover();
             } catch (RuntimeException | OutOfMemoryError e) {
-                discovered = new ArrayList<>();
+                discovered = new ProcFileRepository.DiscoveryResult(new ArrayList<>(), new ArrayList<>());
             }
-            List<ProcFileRepository.ProcFileEntry> result = discovered;
+            List<ProcFileRepository.ProcFileEntry> result = discovered.entries;
+            List<String> unavailable = discovered.unavailableDirectories;
             postToUi(() -> {
-                allEntries = result;
+                allEntries = new ArrayList<>(result);
+                unavailableDirectories = new ArrayList<>(unavailable);
                 renderEntries(binding.editSearch.getText().toString());
                 setBusy(false);
                 dismissLoadingDialog();
@@ -208,7 +211,12 @@ public class MainActivity extends Activity {
                 ? getString(R.string.status_empty)
                 : getString(R.string.status_no_search_results));
         binding.btnExportAll.setEnabled(!busy && !allEntries.isEmpty());
-        binding.txtStatus.setText(getString(R.string.status_count, visibleCount, allEntries.size()));
+        String status = getString(R.string.status_count, visibleCount, allEntries.size());
+        if (!unavailableDirectories.isEmpty()) {
+            status += "\n" + getString(R.string.status_partial_discovery,
+                    android.text.TextUtils.join(", ", unavailableDirectories));
+        }
+        binding.txtStatus.setText(status);
     }
 
     private void updateStatus() {
@@ -376,16 +384,18 @@ public class MainActivity extends Activity {
             File temporaryZip = new File(getCacheDir(), "procinfo_" + timestamp() + ".zip");
             int successCount = 0;
             int failedCount = 0;
+            boolean allowRootRequest = true;
             try (OutputStream fileOutput = new BufferedOutputStream(new FileOutputStream(temporaryZip));
                  ZipOutputStream zipOutput = new ZipOutputStream(fileOutput)) {
                 for (ProcFileRepository.ProcFileEntry entry : entries) {
                     String content;
                     try {
-                        content = repository.read(entry);
+                        content = repository.read(entry, allowRootRequest);
                         successCount++;
                     } catch (RootProcReader.RootRequiredException e) {
                         content = getString(R.string.root_required_message);
                         failedCount++;
+                        allowRootRequest = false;
                     } catch (IOException | RuntimeException e) {
                         content = getString(R.string.read_failed);
                         failedCount++;

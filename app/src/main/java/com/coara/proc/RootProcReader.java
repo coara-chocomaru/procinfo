@@ -2,6 +2,7 @@ package com.coara.proc;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Process;
 import android.os.SystemClock;
 
 import java.io.ByteArrayOutputStream;
@@ -10,6 +11,8 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -19,8 +22,15 @@ public final class RootProcReader {
     private static final String PREFS = "procinfo_preferences";
     private static final String KEY_ROOT_AUTHORIZED = "root_authorized";
     private static final int MAX_FILE_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_LIST_BYTES = 256 * 1024;
     private static final long ROOT_CHECK_TIMEOUT_SECONDS = 60L;
     private static final long ROOT_READ_TIMEOUT_SECONDS = 25L;
+    private static final long ROOT_RETRY_COOLDOWN_MS = 15000L;
+    private static final String[] ALLOWED_DIRECTORIES = {
+            "/proc",
+            "/proc/self",
+            "/proc/self/attr"
+    };
     private static final String[] SU_CANDIDATES = {
             "/system/xbin/su",
             "/system/bin/su",
@@ -36,7 +46,7 @@ public final class RootProcReader {
 
     private final Context context;
     private final SharedPreferences preferences;
-    private boolean rootCheckAttempted;
+    private long lastRootAttemptElapsed;
     private String suBinary;
 
     public RootProcReader(Context context) {
@@ -48,14 +58,59 @@ public final class RootProcReader {
         return preferences.getBoolean(KEY_ROOT_AUTHORIZED, false);
     }
 
+    public List<String> listRegularFiles(String directory) throws IOException {
+        validateDirectory(directory);
+
+        if (isRootAuthorized()) {
+            try {
+                return listWithSu(directory);
+            } catch (IOException e) {
+                preferences.edit().putBoolean(KEY_ROOT_AUTHORIZED, false).apply();
+                lastRootAttemptElapsed = SystemClock.elapsedRealtime();
+            }
+        }
+
+        String[] nativePaths = ProcInfoNative.listRegularFilesSafe(directory);
+        if (nativePaths != null) {
+            return toList(nativePaths);
+        }
+
+        List<String> javaPaths = listWithJava(directory);
+        if (javaPaths != null) {
+            return javaPaths;
+        }
+
+        if (authorizeRoot(false)) {
+            preferences.edit().putBoolean(KEY_ROOT_AUTHORIZED, true).apply();
+            try {
+                return listWithSu(directory);
+            } catch (IOException e) {
+                preferences.edit().putBoolean(KEY_ROOT_AUTHORIZED, false).apply();
+                lastRootAttemptElapsed = SystemClock.elapsedRealtime();
+                throw new RootRequiredException(e);
+            }
+        }
+
+        throw new RootRequiredException(null);
+    }
+
     public String readText(String path) throws IOException {
+        return readText(path, true);
+    }
+
+    public String readText(String path, boolean allowRootRequest) throws IOException {
         validatePath(path);
+        boolean previousRootReadFailed = false;
 
         if (isRootAuthorized()) {
             try {
                 return readWithSu(path);
+            } catch (ProcEntryReadException e) {
+                throw e;
             } catch (IOException e) {
                 preferences.edit().putBoolean(KEY_ROOT_AUTHORIZED, false).apply();
+                lastRootAttemptElapsed = SystemClock.elapsedRealtime();
+                previousRootReadFailed = true;
             }
         }
 
@@ -66,20 +121,85 @@ public final class RootProcReader {
             directError = e;
         }
 
-        if (!rootCheckAttempted) {
-            rootCheckAttempted = true;
-            if (authorizeRoot()) {
-                preferences.edit().putBoolean(KEY_ROOT_AUTHORIZED, true).apply();
-                try {
-                    return readWithSu(path);
-                } catch (IOException e) {
-                    preferences.edit().putBoolean(KEY_ROOT_AUTHORIZED, false).apply();
-                    throw new RootRequiredException(e);
-                }
+        if (allowRootRequest && !previousRootReadFailed && authorizeRoot(true)) {
+            preferences.edit().putBoolean(KEY_ROOT_AUTHORIZED, true).apply();
+            try {
+                return readWithSu(path);
+            } catch (ProcEntryReadException e) {
+                throw e;
+            } catch (IOException e) {
+                preferences.edit().putBoolean(KEY_ROOT_AUTHORIZED, false).apply();
+                lastRootAttemptElapsed = SystemClock.elapsedRealtime();
+                throw new RootRequiredException(e);
             }
         }
 
         throw new RootRequiredException(directError);
+    }
+
+    private List<String> listWithSu(String directory) throws IOException {
+        String actualDirectory = mapSelfPath(directory);
+        String quotedDirectory = shellQuote(actualDirectory);
+        String command = "for f in " + quotedDirectory + "/* "
+                + quotedDirectory + "/.[!.]* "
+                + quotedDirectory + "/..?*; do "
+                + "if [ -f \"$f\" ] && [ ! -d \"$f\" ]; then printf '%s\\n' \"$f\"; fi; "
+                + "done 2>/dev/null";
+        CommandResult result = runSuCommand(command, ROOT_READ_TIMEOUT_SECONDS, MAX_LIST_BYTES);
+        if (result.exitCode != 0 && result.output.length == 0) {
+            throw new IOException("Root directory listing failed");
+        }
+
+        ArrayList<String> paths = new ArrayList<>();
+        String output = new String(result.output, StandardCharsets.UTF_8);
+        String prefix = actualDirectory + "/";
+        for (String line : output.split("\\n")) {
+            String actualPath = line.trim();
+            if (!actualPath.startsWith(prefix)) {
+                continue;
+            }
+            String name = actualPath.substring(prefix.length());
+            if (name.isEmpty() || name.indexOf('/') >= 0 || ".".equals(name) || "..".equals(name)) {
+                continue;
+            }
+            paths.add(directory + "/" + name);
+        }
+        return paths;
+    }
+
+    private List<String> listWithJava(String directory) {
+        File base = new File(directory);
+        File[] children;
+        try {
+            children = base.listFiles();
+        } catch (SecurityException e) {
+            return null;
+        }
+        if (children == null) {
+            return null;
+        }
+
+        ArrayList<String> paths = new ArrayList<>(children.length);
+        for (File child : children) {
+            try {
+                if (!child.isDirectory()) {
+                    paths.add(child.getAbsolutePath());
+                }
+            } catch (SecurityException ignored) {
+                paths.add(child.getAbsolutePath());
+            }
+        }
+        return paths;
+    }
+
+    private List<String> toList(String[] paths) {
+        ArrayList<String> result = new ArrayList<>(paths.length);
+        for (String path : paths) {
+            if (path != null && !path.isEmpty()) {
+                result.add(path);
+            }
+        }
+        return result;
     }
 
     private String readDirect(String path) throws IOException {
@@ -114,25 +234,29 @@ public final class RootProcReader {
 
     private String readWithSu(String path) throws IOException {
         String actualPath = mapSelfPath(path);
-        CommandResult result = runSuCommand("exec /system/bin/cat " + shellQuote(actualPath), ROOT_READ_TIMEOUT_SECONDS, MAX_FILE_BYTES);
+        String command = "exec /system/bin/cat " + shellQuote(actualPath) + " 2>/dev/null";
+        CommandResult result = runSuCommand(command, ROOT_READ_TIMEOUT_SECONDS, MAX_FILE_BYTES);
         if (result.exitCode != 0 && !result.truncated) {
-            throw new IOException("Root read failed");
+            throw new ProcEntryReadException();
         }
         return decode(result.output, result.truncated);
     }
 
-    private boolean authorizeRoot() {
-        String binary = findSuBinary();
-        if (binary == null) {
+    private boolean authorizeRoot(boolean interactiveRetry) {
+        if (isRootAuthorized()) {
+            return true;
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (!interactiveRetry && lastRootAttemptElapsed != 0L
+                && now - lastRootAttemptElapsed < ROOT_RETRY_COOLDOWN_MS) {
             return false;
         }
+        lastRootAttemptElapsed = now;
         try {
-            CommandResult result = runSuCommand("/system/bin/id -u", ROOT_CHECK_TIMEOUT_SECONDS, 128);
+            CommandResult result = runSuCommand("/system/bin/id -u 2>/dev/null", ROOT_CHECK_TIMEOUT_SECONDS, 128);
             if (result.exitCode == 0) {
                 String output = new String(result.output, StandardCharsets.UTF_8).trim();
-                if ("0".equals(output)) {
-                    return true;
-                }
+                return "0".equals(output);
             }
         } catch (IOException | SecurityException ignored) {
         }
@@ -145,9 +269,12 @@ public final class RootProcReader {
         }
         for (String candidate : SU_CANDIDATES) {
             File file = new File(candidate);
-            if (file.isFile() && file.canExecute()) {
-                suBinary = candidate;
-                return suBinary;
+            try {
+                if (file.isFile() && file.canExecute()) {
+                    suBinary = candidate;
+                    return suBinary;
+                }
+            } catch (SecurityException ignored) {
             }
         }
         suBinary = "su";
@@ -155,7 +282,7 @@ public final class RootProcReader {
     }
 
     private CommandResult runSuCommand(String command, long timeoutSeconds, int maxBytes) throws IOException {
-        Process process;
+        java.lang.Process process;
         try {
             process = new ProcessBuilder(findSuBinary(), "-c", command)
                     .redirectErrorStream(true)
@@ -190,7 +317,7 @@ public final class RootProcReader {
         }
     }
 
-    private boolean waitForExit(Process process, long timeout, TimeUnit unit) throws InterruptedException {
+    private boolean waitForExit(java.lang.Process process, long timeout, TimeUnit unit) throws InterruptedException {
         long timeoutMillis = unit.toMillis(timeout);
         long deadline = SystemClock.elapsedRealtime() + timeoutMillis;
         while (SystemClock.elapsedRealtime() < deadline) {
@@ -209,7 +336,7 @@ public final class RootProcReader {
         }
     }
 
-    private CommandResult collectOutput(Process process, int maxBytes) throws IOException {
+    private CommandResult collectOutput(java.lang.Process process, int maxBytes) throws IOException {
         CommandResult result = new CommandResult();
         try (InputStream input = process.getInputStream();
              ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(maxBytes, 64 * 1024))) {
@@ -247,11 +374,12 @@ public final class RootProcReader {
     }
 
     private String mapSelfPath(String path) {
+        String pidPath = "/proc/" + Process.myPid();
         if ("/proc/self".equals(path)) {
-            return "/proc/" + android.os.Process.myPid();
+            return pidPath;
         }
         if (path.startsWith("/proc/self/")) {
-            return "/proc/" + android.os.Process.myPid() + path.substring("/proc/self".length());
+            return pidPath + path.substring("/proc/self".length());
         }
         return path;
     }
@@ -260,15 +388,36 @@ public final class RootProcReader {
         return "'" + value.replace("'", "'\\''") + "'";
     }
 
+    private void validateDirectory(String directory) throws IOException {
+        for (String allowed : ALLOWED_DIRECTORIES) {
+            if (allowed.equals(directory)) {
+                return;
+            }
+        }
+        throw new IOException("Invalid proc directory");
+    }
+
     private void validatePath(String path) throws IOException {
-        if (path == null || !path.startsWith("/proc/") || path.contains("\n") || path.contains("\r")) {
+        if (path == null || path.indexOf('\n') >= 0 || path.indexOf('\r') >= 0) {
             throw new IOException("Invalid proc path");
         }
-        String[] segments = path.split("/");
-        for (String segment : segments) {
-            if ("..".equals(segment)) {
-                throw new IOException("Invalid proc path");
+        for (String directory : ALLOWED_DIRECTORIES) {
+            String prefix = directory + "/";
+            if (path.startsWith(prefix)) {
+                String name = path.substring(prefix.length());
+                if (!name.isEmpty() && name.indexOf('/') < 0 && !".".equals(name) && !"..".equals(name)) {
+                    return;
+                }
             }
+        }
+        throw new IOException("Invalid proc path");
+    }
+
+    private static final class ProcEntryReadException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        ProcEntryReadException() {
+            super("The proc entry could not be read with root access");
         }
     }
 

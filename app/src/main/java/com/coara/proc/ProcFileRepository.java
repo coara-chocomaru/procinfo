@@ -9,6 +9,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public final class ProcFileRepository {
@@ -22,62 +23,57 @@ public final class ProcFileRepository {
             "/proc/self/attr"
     };
 
-    private static final String[] EXCLUDED_PATHS = {
-            "/proc/kcore",
-            "/proc/kmsg",
-            "/proc/keys",
-            "/proc/sysrq-trigger",
-            "/proc/self/mem",
-            "/proc/pagemap",
-            "/proc/kpagecount",
-            "/proc/kpageflags",
-            "/proc/kpagecgroup",
-            "/proc/self/pagemap",
-            "/proc/self/clear_refs",
-            "/proc/timer_list"
-    };
-
+    private final Context context;
     private final RootProcReader reader;
 
     public ProcFileRepository(Context context) {
-        reader = new RootProcReader(context);
+        this.context = context.getApplicationContext();
+        reader = new RootProcReader(this.context);
     }
 
-    public List<ProcFileEntry> discover() {
+    public DiscoveryResult discover() {
         Map<String, ProcFileEntry> entries = new LinkedHashMap<>();
+        ArrayList<String> unavailableDirectories = new ArrayList<>();
+
         for (int group = 0; group < SCAN_DIRECTORIES.length; group++) {
-            File directory = new File(SCAN_DIRECTORIES[group]);
-            File[] children;
+            String directory = SCAN_DIRECTORIES[group];
+            List<String> paths;
             try {
-                children = directory.listFiles();
-            } catch (SecurityException e) {
-                children = null;
-            }
-            if (children == null) {
+                paths = reader.listRegularFiles(directory);
+            } catch (RootProcReader.RootRequiredException e) {
+                unavailableDirectories.add(directory);
+                continue;
+            } catch (IOException | RuntimeException e) {
+                unavailableDirectories.add(directory);
                 continue;
             }
-            for (File child : children) {
-                try {
-                    String path = child.getAbsolutePath();
-                    if (isExcluded(path) || child.isDirectory() || !child.isFile()) {
-                        continue;
-                    }
-                    entries.put(path, new ProcFileEntry(path, group));
-                } catch (SecurityException ignored) {
+
+            for (String path : paths) {
+                if (!isDirectChild(directory, path)) {
+                    continue;
                 }
+                entries.put(path, new ProcFileEntry(path, group));
             }
         }
 
         ArrayList<ProcFileEntry> result = new ArrayList<>(entries.values());
         Collections.sort(result, Comparator
                 .comparingInt((ProcFileEntry entry) -> entry.group)
-                .thenComparing(entry -> entry.name.toLowerCase(java.util.Locale.ROOT)));
-        return result;
+                .thenComparing(entry -> entry.name.toLowerCase(Locale.ROOT))
+                .thenComparing(entry -> entry.name));
+        return new DiscoveryResult(result, unavailableDirectories);
     }
 
     public String read(ProcFileEntry entry) throws IOException {
+        return read(entry, true);
+    }
+
+    public String read(ProcFileEntry entry, boolean allowRootRequest) throws IOException {
         if (entry == null) {
             throw new IOException("Missing proc entry");
+        }
+        if ("/proc/kmsg".equals(entry.path)) {
+            return context.getString(R.string.read_stream_not_supported);
         }
         if ("/proc/self/auxv".equals(entry.path)) {
             String summary = ProcInfoNative.getProcSelfAuxvSummarySafe();
@@ -85,20 +81,29 @@ public final class ProcFileRepository {
                 return summary;
             }
         }
-        return reader.readText(entry.path);
+        return reader.readText(entry.path, allowRootRequest);
     }
 
     public boolean isRootAuthorized() {
         return reader.isRootAuthorized();
     }
 
-    private boolean isExcluded(String path) {
-        for (String excluded : EXCLUDED_PATHS) {
-            if (excluded.equals(path)) {
-                return true;
-            }
+    private boolean isDirectChild(String directory, String path) {
+        if (path == null || !path.startsWith(directory + "/")) {
+            return false;
         }
-        return false;
+        String name = path.substring(directory.length() + 1);
+        return !name.isEmpty() && name.indexOf('/') < 0 && !".".equals(name) && !"..".equals(name);
+    }
+
+    public static final class DiscoveryResult {
+        public final List<ProcFileEntry> entries;
+        public final List<String> unavailableDirectories;
+
+        DiscoveryResult(List<ProcFileEntry> entries, List<String> unavailableDirectories) {
+            this.entries = Collections.unmodifiableList(new ArrayList<>(entries));
+            this.unavailableDirectories = Collections.unmodifiableList(new ArrayList<>(unavailableDirectories));
+        }
     }
 
     public static final class ProcFileEntry {
