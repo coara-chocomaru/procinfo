@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">ProcInfo</string>
     <string name="screen_title">ProcInfo</string>
-    <string name="screen_subtitle">Dynamically lists regular data entries in /proc, /proc/self and /proc/self/attr. Entries remain visible when reading requires root; opening a protected entry requests root access.</string>
+    <string name="screen_subtitle">Dynamically lists regular data entries in /proc, /proc/self and /proc/self/attr</string>
     <string name="button_refresh">Refresh</string>
     <string name="button_export_all">Export all</string>
     <string name="button_language">Language</string>
