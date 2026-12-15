@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">ProcInfo</string>
     <string name="screen_title">ProcInfo</string>
-    <string name="screen_subtitle">端末で読み取り可能な proc 情報を動的に一覧表示します。</string>
+    <string name="screen_subtitle">/proc・/proc/self・/proc/self/attr 直下の通常データ項目を動的に一覧表示します。読み取りにroot権限が必要な項目も一覧から除外せず、開いたときにroot権限を要求します。</string>
     <string name="button_refresh">再読込</string>
     <string name="button_export_all">一括保存</string>
     <string name="button_language">言語</string>
@@ -11,16 +11,18 @@
     <string name="status_count">表示 %1$d / 検出 %2$d 項目</string>
     <string name="status_empty">表示できる項目がありません。再読込してください。</string>
     <string name="status_no_search_results">一致する項目がありません。</string>
+    <string name="status_partial_discovery">一覧を取得できないディレクトリがあります。root権限が必要な可能性があります：%1$s</string>
     <string name="group_proc">システム情報　/proc</string>
     <string name="group_self">アプリのプロセス情報　/proc/self</string>
     <string name="group_attr">セキュリティ属性　/proc/self/attr</string>
-    <string name="group_proc_description">端末・カーネルが公開しているシステム情報</string>
-    <string name="group_self_description">このアプリ自身のプロセスに関する情報</string>
-    <string name="group_attr_description">現在のプロセスに適用されているセキュリティ属性</string>
+    <string name="group_proc_description">端末・カーネルが公開しているデータ項目。読み取り権限の有無では一覧から除外しません。</string>
+    <string name="group_self_description">このアプリ自身のプロセスに関するデータ項目。読み取り権限の有無では一覧から除外しません。</string>
+    <string name="group_attr_description">現在のプロセスのセキュリティ属性ディレクトリ内のデータ項目</string>
     <string name="entry_row_format">%1$s&#10;%2$s</string>
     <string name="root_enabled">root読み取りが有効です</string>
     <string name="root_required_message">読み取り失敗…root権限が必要です</string>
     <string name="read_failed">読み取りに失敗しました</string>
+    <string name="read_stream_not_supported">この項目は読み取りが停止する可能性のあるカーネルメッセージストリームのため、アプリの停止を防ぐ目的で読み取りを無効にしています。</string>
     <string name="copy_done">コピーしました</string>
     <string name="copy_failed">コピーできませんでした</string>
     <string name="dialog_copy">コピー</string>
