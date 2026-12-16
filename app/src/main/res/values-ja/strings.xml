@@ -22,9 +22,9 @@
     <string name="root_enabled">root読み取りが有効です</string>
     <string name="root_required_message">読み取り失敗…root権限が必要です</string>
     <string name="read_failed">読み取りに失敗しました</string>
-    <string name="read_stream_not_supported">この項目は読み取りが停止する可能性のあるカーネルメッセージストリームのため、アプリの停止を防ぐ目的で読み取りを無効にしています。</string>
     <string name="copy_done">コピーしました</string>
     <string name="copy_failed">コピーできませんでした</string>
+    <string name="copy_large_content">内容が大きいため一度にコピーできません。全内容の保存を使用してください。</string>
     <string name="dialog_copy">コピー</string>
     <string name="dialog_save">保存</string>
     <string name="dialog_screenshot">スクショ</string>
@@ -33,7 +33,9 @@
     <string name="loading_read">読み取り中です</string>
     <string name="loading_save">保存しています</string>
     <string name="loading_export">proc情報を収集中です</string>
-    <string name="content_truncated">ファイルサイズ上限に達したため、以降の内容を省略しました。</string>
+    <string name="content_stats">表示行 %1$d · 全容量 %2$d バイト · スクロールして全内容を確認できます</string>
+    <string name="line_loading">読み込み中…</string>
+    <string name="line_load_failed">この行を読み込めませんでした</string>
     <string name="save_done">保存しました：%1$s</string>
     <string name="save_failed">保存に失敗しました</string>
     <string name="screenshot_done">スクリーンショットを保存しました：%1$s</string>
