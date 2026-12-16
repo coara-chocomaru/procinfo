@@ -4,8 +4,12 @@ plugins {
 
 android {
     namespace 'com.coara.proc'
-    compileSdk 36
     ndkVersion '29.0.14206865'
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId 'com.coara.proc'
