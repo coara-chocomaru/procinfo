@@ -5,11 +5,16 @@ import android.content.SharedPreferences;
 import android.os.Process;
 import android.os.SystemClock;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -21,11 +26,12 @@ import java.util.concurrent.TimeoutException;
 public final class RootProcReader {
     private static final String PREFS = "procinfo_preferences";
     private static final String KEY_ROOT_AUTHORIZED = "root_authorized";
-    private static final int MAX_FILE_BYTES = 8 * 1024 * 1024;
-    private static final int MAX_LIST_BYTES = 256 * 1024;
+    private static final int MAX_LIST_BYTES = 512 * 1024;
     private static final long ROOT_CHECK_TIMEOUT_SECONDS = 60L;
-    private static final long ROOT_READ_TIMEOUT_SECONDS = 25L;
+    private static final long ROOT_READ_TIMEOUT_SECONDS = 600L;
     private static final long ROOT_RETRY_COOLDOWN_MS = 15000L;
+    private static final int BUFFER_SIZE = 32 * 1024;
+    private static final int MAX_DISPLAY_ROW_BYTES = 16 * 1024;
     private static final String[] ALLOWED_DIRECTORIES = {
             "/proc",
             "/proc/self",
@@ -44,14 +50,13 @@ public final class RootProcReader {
             "/data/adb/ap/bin/su"
     };
 
-    private final Context context;
     private final SharedPreferences preferences;
     private long lastRootAttemptElapsed;
     private String suBinary;
 
     public RootProcReader(Context context) {
-        this.context = context.getApplicationContext();
-        this.preferences = this.context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        Context applicationContext = context.getApplicationContext();
+        preferences = applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
     public boolean isRootAuthorized() {
@@ -94,20 +99,23 @@ public final class RootProcReader {
         throw new RootRequiredException(null);
     }
 
-    public String readText(String path) throws IOException {
-        return readText(path, true);
-    }
-
-    public String readText(String path, boolean allowRootRequest) throws IOException {
+    public TransferResult readToFiles(String path, File contentFile, File indexFile, boolean allowRootRequest) throws IOException {
         validatePath(path);
-        boolean previousRootReadFailed = false;
+        if (contentFile == null || indexFile == null) {
+            throw new IOException("Missing output file");
+        }
 
+        boolean previousRootReadFailed = false;
         if (isRootAuthorized()) {
             try {
-                return readWithSu(path);
+                return readWithSu(path, contentFile, indexFile);
             } catch (ProcEntryReadException e) {
+                deleteQuietly(contentFile);
+                deleteQuietly(indexFile);
                 throw e;
             } catch (IOException e) {
+                deleteQuietly(contentFile);
+                deleteQuietly(indexFile);
                 preferences.edit().putBoolean(KEY_ROOT_AUTHORIZED, false).apply();
                 lastRootAttemptElapsed = SystemClock.elapsedRealtime();
                 previousRootReadFailed = true;
@@ -116,18 +124,24 @@ public final class RootProcReader {
 
         IOException directError;
         try {
-            return readDirect(path);
+            return readDirect(path, contentFile, indexFile);
         } catch (IOException e) {
             directError = e;
+            deleteQuietly(contentFile);
+            deleteQuietly(indexFile);
         }
 
         if (allowRootRequest && !previousRootReadFailed && authorizeRoot(true)) {
             preferences.edit().putBoolean(KEY_ROOT_AUTHORIZED, true).apply();
             try {
-                return readWithSu(path);
+                return readWithSu(path, contentFile, indexFile);
             } catch (ProcEntryReadException e) {
+                deleteQuietly(contentFile);
+                deleteQuietly(indexFile);
                 throw e;
             } catch (IOException e) {
+                deleteQuietly(contentFile);
+                deleteQuietly(indexFile);
                 preferences.edit().putBoolean(KEY_ROOT_AUTHORIZED, false).apply();
                 lastRootAttemptElapsed = SystemClock.elapsedRealtime();
                 throw new RootRequiredException(e);
@@ -135,6 +149,231 @@ public final class RootProcReader {
         }
 
         throw new RootRequiredException(directError);
+    }
+
+    public TransferResult indexExistingFile(File source, File destination, File indexFile) throws IOException {
+        if (source == null || destination == null || indexFile == null) {
+            throw new IOException("Missing index input");
+        }
+        try (InputStream input = new FileInputStream(source)) {
+            return transfer(input, destination, indexFile);
+        }
+    }
+
+    public TransferResult readToFile(String path, File destination, boolean allowRootRequest) throws IOException {
+        validatePath(path);
+        if (destination == null) {
+            throw new IOException("Missing output file");
+        }
+
+        boolean previousRootReadFailed = false;
+        if (isRootAuthorized()) {
+            try {
+                return readWithSu(path, destination, null);
+            } catch (ProcEntryReadException e) {
+                deleteQuietly(destination);
+                throw e;
+            } catch (IOException e) {
+                deleteQuietly(destination);
+                preferences.edit().putBoolean(KEY_ROOT_AUTHORIZED, false).apply();
+                lastRootAttemptElapsed = SystemClock.elapsedRealtime();
+                previousRootReadFailed = true;
+            }
+        }
+
+        IOException directError;
+        try {
+            return readDirect(path, destination, null);
+        } catch (IOException e) {
+            directError = e;
+            deleteQuietly(destination);
+        }
+
+        if (allowRootRequest && !previousRootReadFailed && authorizeRoot(true)) {
+            preferences.edit().putBoolean(KEY_ROOT_AUTHORIZED, true).apply();
+            try {
+                return readWithSu(path, destination, null);
+            } catch (ProcEntryReadException e) {
+                deleteQuietly(destination);
+                throw e;
+            } catch (IOException e) {
+                deleteQuietly(destination);
+                preferences.edit().putBoolean(KEY_ROOT_AUTHORIZED, false).apply();
+                lastRootAttemptElapsed = SystemClock.elapsedRealtime();
+                throw new RootRequiredException(e);
+            }
+        }
+
+        throw new RootRequiredException(directError);
+    }
+
+    private TransferResult readDirect(String path, File destination, File indexFile) throws IOException {
+        try (InputStream input = new FileInputStream(path)) {
+            return transfer(input, destination, indexFile);
+        } catch (SecurityException e) {
+            throw new IOException("Permission denied", e);
+        }
+    }
+
+    private TransferResult readWithSu(String path, File destination, File indexFile) throws IOException {
+        String actualPath = mapSelfPath(path);
+        String command = "exec /system/bin/cat " + shellQuote(actualPath) + " 2>/dev/null";
+        return runSuStream(command, destination, indexFile);
+    }
+
+    private TransferResult runSuStream(String command, File destination, File indexFile) throws IOException {
+        java.lang.Process process;
+        try {
+            process = new ProcessBuilder(findSuBinary(), "-c", command)
+                    .redirectErrorStream(true)
+                    .start();
+        } catch (IOException | SecurityException e) {
+            throw new IOException("su is unavailable", e);
+        }
+
+        FutureTask<TransferResult> collector = new FutureTask<>(() -> {
+            try (InputStream input = process.getInputStream()) {
+                return transfer(input, destination, indexFile);
+            }
+        });
+        Thread readerThread = new Thread(collector, "ProcInfoRootStream");
+        readerThread.setDaemon(true);
+        readerThread.start();
+
+        try {
+            if (!waitForStreamExit(process, collector, ROOT_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroy();
+                closeQuietly(process.getInputStream());
+                collector.cancel(true);
+                throw new IOException("Root proc read timed out");
+            }
+            TransferResult result = collector.get();
+            if (process.exitValue() != 0) {
+                throw new ProcEntryReadException();
+            }
+            return result;
+        } catch (InterruptedException e) {
+            process.destroy();
+            closeQuietly(process.getInputStream());
+            collector.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new IOException("Root proc read interrupted", e);
+        } catch (ExecutionException e) {
+            process.destroy();
+            closeQuietly(process.getInputStream());
+            collector.cancel(true);
+            throw new IOException("Unable to stream root proc data", e);
+        } finally {
+            if (!hasExited(process)) {
+                process.destroy();
+            }
+        }
+    }
+
+    private TransferResult transfer(InputStream input, File destination, File indexFile) throws IOException {
+        File parent = destination.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory()) {
+            throw new IOException("Unable to create cache directory");
+        }
+
+        if (indexFile == null) {
+            try (OutputStream output = new BufferedOutputStream(new FileOutputStream(destination, false), BUFFER_SIZE)) {
+                long bytes = copyStream(input, output);
+                output.flush();
+                return new TransferResult(bytes, -1L);
+            }
+        }
+
+        File indexParent = indexFile.getParentFile();
+        if (indexParent != null && !indexParent.exists() && !indexParent.mkdirs() && !indexParent.isDirectory()) {
+            throw new IOException("Unable to create index directory");
+        }
+
+        long totalBytes = 0L;
+        long rowCount = 0L;
+        long lastRowStart = -1L;
+        long rowBytes = 0L;
+        int utf8Continuation = 0;
+        boolean started = false;
+        boolean splitPending = false;
+        byte[] buffer = new byte[BUFFER_SIZE];
+
+        try (OutputStream output = new BufferedOutputStream(new FileOutputStream(destination, false), BUFFER_SIZE);
+             DataOutputStream indexOutput = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(indexFile, false), 8192))) {
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                output.write(buffer, 0, count);
+                for (int i = 0; i < count; i++) {
+                    int value = buffer[i] & 0xff;
+                    if (!started) {
+                        indexOutput.writeLong(0L);
+                        rowCount = 1L;
+                        lastRowStart = 0L;
+                        started = true;
+                    }
+
+                    if (value == 10) {
+                        indexOutput.writeLong(totalBytes + 1L);
+                        rowCount++;
+                        lastRowStart = totalBytes + 1L;
+                        rowBytes = 0L;
+                        utf8Continuation = 0;
+                        splitPending = false;
+                    } else {
+                        if (splitPending && utf8Continuation == 0) {
+                            indexOutput.writeLong(totalBytes);
+                            rowCount++;
+                            lastRowStart = totalBytes;
+                            rowBytes = 0L;
+                            splitPending = false;
+                        }
+
+                        if ((value & 0x80) == 0) {
+                            utf8Continuation = 0;
+                        } else if ((value & 0xc0) == 0x80) {
+                            if (utf8Continuation > 0) {
+                                utf8Continuation--;
+                            }
+                        } else if ((value & 0xe0) == 0xc0) {
+                            utf8Continuation = 1;
+                        } else if ((value & 0xf0) == 0xe0) {
+                            utf8Continuation = 2;
+                        } else if ((value & 0xf8) == 0xf0) {
+                            utf8Continuation = 3;
+                        } else {
+                            utf8Continuation = 0;
+                        }
+                        rowBytes++;
+                        if (rowBytes >= MAX_DISPLAY_ROW_BYTES && utf8Continuation == 0) {
+                            splitPending = true;
+                        }
+                    }
+                    totalBytes++;
+                }
+            }
+            output.flush();
+            indexOutput.flush();
+        }
+
+        if (started && lastRowStart == totalBytes) {
+            try (RandomAccessFile index = new RandomAccessFile(indexFile, "rw")) {
+                index.setLength(Math.max(0L, (rowCount - 1L) * 8L));
+            }
+            rowCount--;
+        }
+
+        return new TransferResult(totalBytes, rowCount);
+    }
+
+    private long copyStream(InputStream input, OutputStream output) throws IOException {
+        byte[] buffer = new byte[BUFFER_SIZE];
+        long total = 0L;
+        int count;
+        while ((count = input.read(buffer)) != -1) {
+            output.write(buffer, 0, count);
+            total += count;
+        }
+        return total;
     }
 
     private List<String> listWithSu(String directory) throws IOException {
@@ -202,46 +441,6 @@ public final class RootProcReader {
         return result;
     }
 
-    private String readDirect(String path) throws IOException {
-        File file = new File(path);
-        try (InputStream input = new FileInputStream(file);
-             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[16 * 1024];
-            int total = 0;
-            boolean truncated = false;
-            int count;
-            while ((count = input.read(buffer)) != -1) {
-                int remaining = MAX_FILE_BYTES - total;
-                if (remaining <= 0) {
-                    truncated = true;
-                    break;
-                }
-                int accepted = Math.min(count, remaining);
-                output.write(buffer, 0, accepted);
-                total += accepted;
-                if (accepted < count) {
-                    truncated = true;
-                    break;
-                }
-            }
-            return decode(output.toByteArray(), truncated);
-        } catch (SecurityException e) {
-            throw new IOException("Permission denied", e);
-        } catch (OutOfMemoryError e) {
-            throw new IOException("Insufficient memory", e);
-        }
-    }
-
-    private String readWithSu(String path) throws IOException {
-        String actualPath = mapSelfPath(path);
-        String command = "exec /system/bin/cat " + shellQuote(actualPath) + " 2>/dev/null";
-        CommandResult result = runSuCommand(command, ROOT_READ_TIMEOUT_SECONDS, MAX_FILE_BYTES);
-        if (result.exitCode != 0 && !result.truncated) {
-            throw new ProcEntryReadException();
-        }
-        return decode(result.output, result.truncated);
-    }
-
     private boolean authorizeRoot(boolean interactiveRetry) {
         if (isRootAuthorized()) {
             return true;
@@ -254,13 +453,10 @@ public final class RootProcReader {
         lastRootAttemptElapsed = now;
         try {
             CommandResult result = runSuCommand("/system/bin/id -u 2>/dev/null", ROOT_CHECK_TIMEOUT_SECONDS, 128);
-            if (result.exitCode == 0) {
-                String output = new String(result.output, StandardCharsets.UTF_8).trim();
-                return "0".equals(output);
-            }
+            return result.exitCode == 0 && "0".equals(new String(result.output, StandardCharsets.UTF_8).trim());
         } catch (IOException | SecurityException ignored) {
+            return false;
         }
-        return false;
     }
 
     private String findSuBinary() {
@@ -292,13 +488,14 @@ public final class RootProcReader {
         }
 
         FutureTask<CommandResult> collector = new FutureTask<>(() -> collectOutput(process, maxBytes));
-        Thread readerThread = new Thread(collector, "ProcInfoSuOutput");
+        Thread readerThread = new Thread(collector, "ProcInfoSuControl");
         readerThread.setDaemon(true);
         readerThread.start();
 
         try {
             if (!waitForExit(process, timeoutSeconds, TimeUnit.SECONDS)) {
                 process.destroy();
+                closeQuietly(process.getInputStream());
                 collector.cancel(true);
                 throw new IOException("su command timed out");
             }
@@ -307,13 +504,84 @@ public final class RootProcReader {
             return output;
         } catch (InterruptedException e) {
             process.destroy();
+            closeQuietly(process.getInputStream());
             collector.cancel(true);
             Thread.currentThread().interrupt();
             throw new IOException("su command interrupted", e);
         } catch (ExecutionException | TimeoutException e) {
             process.destroy();
+            closeQuietly(process.getInputStream());
             collector.cancel(true);
             throw new IOException("Unable to read su output", e);
+        } finally {
+            if (!hasExited(process)) {
+                process.destroy();
+            }
+        }
+    }
+
+    private CommandResult collectOutput(java.lang.Process process, int maxBytes) throws IOException {
+        CommandResult result = new CommandResult();
+        try (InputStream input = process.getInputStream();
+             ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(maxBytes, 8192))) {
+            byte[] buffer = new byte[4096];
+            int total = 0;
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                int accepted = Math.min(count, Math.max(0, maxBytes - total));
+                if (accepted > 0) {
+                    output.write(buffer, 0, accepted);
+                    total += accepted;
+                }
+                if (accepted < count || total >= maxBytes) {
+                    result.truncated = accepted < count;
+                    process.destroy();
+                    break;
+                }
+            }
+            result.output = output.toByteArray();
+        }
+        return result;
+    }
+
+    private boolean hasExited(java.lang.Process process) {
+        try {
+            process.exitValue();
+            return true;
+        } catch (IllegalThreadStateException ignored) {
+            return false;
+        }
+    }
+
+    private boolean waitForStreamExit(java.lang.Process process, FutureTask<?> collector,
+                                      long timeout, TimeUnit unit) throws InterruptedException {
+        long deadline = SystemClock.elapsedRealtime() + unit.toMillis(timeout);
+        while (SystemClock.elapsedRealtime() < deadline) {
+            try {
+                process.exitValue();
+                return true;
+            } catch (IllegalThreadStateException ignored) {
+            }
+            if (collector.isDone()) {
+                long finishDeadline = SystemClock.elapsedRealtime() + 3000L;
+                while (SystemClock.elapsedRealtime() < finishDeadline) {
+                    try {
+                        process.exitValue();
+                        return true;
+                    } catch (IllegalThreadStateException ignored) {
+                        Thread.sleep(50L);
+                    }
+                }
+                process.destroy();
+                return waitForExit(process, 3L, TimeUnit.SECONDS);
+            }
+            Thread.sleep(100L);
+        }
+        try {
+            process.exitValue();
+            return true;
+        } catch (IllegalThreadStateException ignored) {
+            return false;
         }
     }
 
@@ -325,7 +593,7 @@ public final class RootProcReader {
                 process.exitValue();
                 return true;
             } catch (IllegalThreadStateException ignored) {
-                Thread.sleep(50L);
+                Thread.sleep(100L);
             }
         }
         try {
@@ -334,43 +602,6 @@ public final class RootProcReader {
         } catch (IllegalThreadStateException ignored) {
             return false;
         }
-    }
-
-    private CommandResult collectOutput(java.lang.Process process, int maxBytes) throws IOException {
-        CommandResult result = new CommandResult();
-        try (InputStream input = process.getInputStream();
-             ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(maxBytes, 64 * 1024))) {
-            byte[] buffer = new byte[8192];
-            int count;
-            int total = 0;
-            while ((count = input.read(buffer)) != -1) {
-                int remaining = maxBytes - total;
-                if (remaining > 0) {
-                    int accepted = Math.min(count, remaining);
-                    output.write(buffer, 0, accepted);
-                    total += accepted;
-                    if (accepted < count) {
-                        result.truncated = true;
-                        process.destroy();
-                        break;
-                    }
-                } else {
-                    result.truncated = true;
-                    process.destroy();
-                    break;
-                }
-            }
-            result.output = output.toByteArray();
-        }
-        return result;
-    }
-
-    private String decode(byte[] bytes, boolean truncated) {
-        String text = new String(bytes, StandardCharsets.UTF_8);
-        if (truncated) {
-            text += "\n\n" + context.getString(R.string.content_truncated);
-        }
-        return text;
     }
 
     private String mapSelfPath(String path) {
@@ -398,7 +629,7 @@ public final class RootProcReader {
     }
 
     private void validatePath(String path) throws IOException {
-        if (path == null || path.indexOf('\n') >= 0 || path.indexOf('\r') >= 0) {
+        if (path == null || "/proc/kmsg".equals(path) || path.indexOf('\n') >= 0 || path.indexOf('\r') >= 0) {
             throw new IOException("Invalid proc path");
         }
         for (String directory : ALLOWED_DIRECTORIES) {
@@ -413,11 +644,16 @@ public final class RootProcReader {
         throw new IOException("Invalid proc path");
     }
 
-    private static final class ProcEntryReadException extends IOException {
-        private static final long serialVersionUID = 1L;
+    private void deleteQuietly(File file) {
+        if (file != null && file.exists()) {
+            file.delete();
+        }
+    }
 
-        ProcEntryReadException() {
-            super("The proc entry could not be read with root access");
+    private void closeQuietly(InputStream input) {
+        try {
+            input.close();
+        } catch (IOException ignored) {
         }
     }
 
@@ -425,6 +661,24 @@ public final class RootProcReader {
         byte[] output = new byte[0];
         int exitCode = -1;
         boolean truncated;
+    }
+
+    public static final class TransferResult {
+        public final long byteCount;
+        public final long lineCount;
+
+        TransferResult(long byteCount, long lineCount) {
+            this.byteCount = byteCount;
+            this.lineCount = lineCount;
+        }
+    }
+
+    private static final class ProcEntryReadException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        ProcEntryReadException() {
+            super("The proc entry could not be read with root access");
+        }
     }
 
     public static final class RootRequiredException extends IOException {

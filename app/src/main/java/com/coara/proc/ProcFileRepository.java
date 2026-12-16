@@ -29,6 +29,7 @@ public final class ProcFileRepository {
     public ProcFileRepository(Context context) {
         this.context = context.getApplicationContext();
         reader = new RootProcReader(this.context);
+        cleanOldCacheFiles();
     }
 
     public DiscoveryResult discover() {
@@ -49,7 +50,7 @@ public final class ProcFileRepository {
             }
 
             for (String path : paths) {
-                if (!isDirectChild(directory, path)) {
+                if ("/proc/kmsg".equals(path) || !isDirectChild(directory, path)) {
                     continue;
                 }
                 entries.put(path, new ProcFileEntry(path, group));
@@ -64,28 +65,84 @@ public final class ProcFileRepository {
         return new DiscoveryResult(result, unavailableDirectories);
     }
 
-    public String read(ProcFileEntry entry) throws IOException {
-        return read(entry, true);
+    public ProcContentDocument open(ProcFileEntry entry, File cacheDirectory) throws IOException {
+        return open(entry, cacheDirectory, true);
     }
 
-    public String read(ProcFileEntry entry, boolean allowRootRequest) throws IOException {
-        if (entry == null) {
-            throw new IOException("Missing proc entry");
+    public ProcContentDocument open(ProcFileEntry entry, File cacheDirectory, boolean allowRootRequest) throws IOException {
+        if (entry == null || "/proc/kmsg".equals(entry.path)) {
+            throw new IOException("Invalid proc entry");
         }
-        if ("/proc/kmsg".equals(entry.path)) {
-            return context.getString(R.string.read_stream_not_supported);
+        if (!cacheDirectory.exists() && !cacheDirectory.mkdirs() && !cacheDirectory.isDirectory()) {
+            throw new IOException("Unable to create cache directory");
         }
-        if ("/proc/self/auxv".equals(entry.path)) {
-            String summary = ProcInfoNative.getProcSelfAuxvSummarySafe();
-            if (summary != null && !summary.startsWith("Error")) {
-                return summary;
+        File contentFile = File.createTempFile("procinfo_content_", ".txt", cacheDirectory);
+        File indexFile = File.createTempFile("procinfo_index_", ".idx", cacheDirectory);
+        boolean complete = false;
+        try {
+            RootProcReader.TransferResult result;
+            if ("/proc/self/auxv".equals(entry.path)) {
+                String summary = ProcInfoNative.getProcSelfAuxvSummarySafe();
+                if (summary != null && !summary.startsWith("Error")) {
+                    try (java.io.OutputStream output = new java.io.BufferedOutputStream(new java.io.FileOutputStream(contentFile))) {
+                        output.write(summary.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    }
+                    result = indexExistingText(contentFile, indexFile);
+                } else {
+                    result = reader.readToFiles(entry.path, contentFile, indexFile, allowRootRequest);
+                }
+            } else {
+                result = reader.readToFiles(entry.path, contentFile, indexFile, allowRootRequest);
+            }
+            ProcContentDocument document = new ProcContentDocument(contentFile, indexFile,
+                    result.byteCount, result.lineCount);
+            complete = true;
+            return document;
+        } finally {
+            if (!complete) {
+                contentFile.delete();
+                indexFile.delete();
             }
         }
-        return reader.readText(entry.path, allowRootRequest);
+    }
+
+    public RootProcReader.TransferResult readToFile(ProcFileEntry entry, File destination, boolean allowRootRequest) throws IOException {
+        if (entry == null || "/proc/kmsg".equals(entry.path)) {
+            throw new IOException("Invalid proc entry");
+        }
+        return reader.readToFile(entry.path, destination, allowRootRequest);
     }
 
     public boolean isRootAuthorized() {
         return reader.isRootAuthorized();
+    }
+
+    private RootProcReader.TransferResult indexExistingText(File contentFile, File indexFile) throws IOException {
+        File indexedContent = File.createTempFile("procinfo_index_source_", ".tmp", contentFile.getParentFile());
+        try {
+            RootProcReader.TransferResult result = reader.indexExistingFile(contentFile, indexedContent, indexFile);
+            if (!contentFile.delete() || !indexedContent.renameTo(contentFile)) {
+                throw new IOException("Unable to finalize indexed content");
+            }
+            return result;
+        } finally {
+            indexedContent.delete();
+        }
+    }
+
+    private void cleanOldCacheFiles() {
+        File[] files = context.getCacheDir().listFiles();
+        if (files == null) {
+            return;
+        }
+        long cutoff = System.currentTimeMillis() - 24L * 60L * 60L * 1000L;
+        for (File file : files) {
+            String name = file.getName();
+            if ((name.startsWith("procinfo_content_") || name.startsWith("procinfo_index_")
+                    || name.startsWith("procinfo_index_source_")) && file.lastModified() < cutoff) {
+                file.delete();
+            }
+        }
     }
 
     private boolean isDirectChild(String directory, String path) {

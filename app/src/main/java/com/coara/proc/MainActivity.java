@@ -30,7 +30,6 @@ import com.coara.proc.databinding.DialogProcInfoBinding;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -51,7 +50,9 @@ public class MainActivity extends Activity {
     private static final String PREFS = "procinfo_preferences";
     private static final String KEY_LANGUAGE = "language";
     private static final int REQUEST_STORAGE_PERMISSION = 1101;
-    private static final int BUFFER_SIZE = 16 * 1024;
+    private static final int BUFFER_SIZE = 32 * 1024;
+    private static final long MAX_SCREENSHOT_PIXELS = 2L * 1024L * 1024L;
+    private static final long MAX_CLIPBOARD_BYTES = 1024L * 1024L;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "ProcInfoWorker");
@@ -243,12 +244,22 @@ public class MainActivity extends Activity {
         showLoadingDialog(getString(R.string.loading_read));
         executor.execute(() -> {
             try {
-                String content = repository.read(entry);
-                postToUi(() -> {
+                ProcContentDocument document = repository.open(entry, getCacheDir());
+                int lineCount = document.getAdapterCount();
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) {
+                        document.close();
+                        return;
+                    }
                     setBusy(false);
                     dismissLoadingDialog();
                     updateRootStatus();
-                    showDetails(entry, content);
+                    try {
+                        showDetails(entry, document, lineCount);
+                    } catch (RuntimeException e) {
+                        document.close();
+                        showShortMessage(getString(R.string.read_failed));
+                    }
                 });
             } catch (RootProcReader.RootRequiredException e) {
                 postToUi(() -> {
@@ -268,23 +279,30 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void showDetails(ProcFileRepository.ProcFileEntry entry, String content) {
+    private void showDetails(ProcFileRepository.ProcFileEntry entry, ProcContentDocument document, int lineCount) {
         DialogProcInfoBinding dialogBinding = DialogProcInfoBinding.inflate(LayoutInflater.from(this));
         dialogBinding.txtProcInfoPath.setText(entry.path);
-        dialogBinding.txtProcInfo.setText(content == null ? "" : content);
-        dialogBinding.txtProcInfo.setTypeface(android.graphics.Typeface.MONOSPACE);
+        dialogBinding.txtProcInfoStats.setText(getString(R.string.content_stats,
+                document.getLineCount(), document.getByteCount()));
+        ProcLineAdapter adapter = new ProcLineAdapter(this, document, lineCount);
+        dialogBinding.listViewProcInfo.setAdapter(adapter);
+        dialogBinding.listViewProcInfo.setDivider(null);
+        dialogBinding.listViewProcInfo.setFastScrollEnabled(true);
 
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setView(dialogBinding.getRoot())
                 .create();
-        DialogSession session = new DialogSession(entry, content == null ? "" : content, dialog, dialogBinding);
+        DialogSession session = new DialogSession(entry, document, adapter, dialog, dialogBinding);
         currentDialogSession = session;
 
         dialogBinding.btnCopyProcInfo.setOnClickListener(view -> copyContent(session));
         dialogBinding.btnSaveProcInfo.setOnClickListener(view -> runWithStoragePermission(() -> saveText(session)));
         dialogBinding.btnScreenshotProcInfo.setOnClickListener(view -> runWithStoragePermission(() -> saveScreenshot(session)));
         dialogBinding.btnCloseDialog.setOnClickListener(view -> dialog.dismiss());
+        dialog.setCancelable(false);
         dialog.setOnDismissListener(value -> {
+            session.adapter.close();
+            session.document.close();
             if (currentDialogSession == session) {
                 currentDialogSession = null;
             }
@@ -301,45 +319,71 @@ public class MainActivity extends Activity {
             showShortMessage(getString(R.string.copy_failed));
             return;
         }
-        clipboard.setPrimaryClip(ClipData.newPlainText(session.entry.path, session.content));
-        showShortMessage(getString(R.string.copy_done));
+        try {
+            String content = session.document.readAllText(MAX_CLIPBOARD_BYTES);
+            clipboard.setPrimaryClip(ClipData.newPlainText(session.entry.path, content));
+            showShortMessage(getString(R.string.copy_done));
+        } catch (ProcContentDocument.ContentTooLargeException e) {
+            showShortMessage(getString(R.string.copy_large_content));
+        } catch (IOException | RuntimeException e) {
+            showShortMessage(getString(R.string.copy_failed));
+        }
     }
 
     private void saveText(DialogSession session) {
         setBusy(true);
+        setDialogActionsEnabled(session, false);
         showLoadingDialog(getString(R.string.loading_save));
         executor.execute(() -> {
             try {
                 String name = safeFileName(session.entry.path) + ".txt";
-                publishBytesToDownloads(name, "text/plain", session.content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                publishFileToDownloads(session.document.getContentFile(), name, "text/plain");
                 postToUi(() -> {
                     setBusy(false);
                     dismissLoadingDialog();
+                    setDialogActionsEnabled(session, true);
                     showShortMessage(getString(R.string.save_done, name));
                 });
-            } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            } catch (IOException | RuntimeException e) {
                 postToUi(() -> {
                     setBusy(false);
                     dismissLoadingDialog();
+                    setDialogActionsEnabled(session, true);
                     showShortMessage(getString(R.string.save_failed));
                 });
             }
         });
     }
 
+    private void setDialogActionsEnabled(DialogSession session, boolean enabled) {
+        if (session.dialog.isShowing()) {
+            session.dialogBinding.btnCopyProcInfo.setEnabled(enabled);
+            session.dialogBinding.btnSaveProcInfo.setEnabled(enabled);
+            session.dialogBinding.btnScreenshotProcInfo.setEnabled(enabled);
+            session.dialogBinding.btnCloseDialog.setEnabled(enabled);
+        }
+    }
+
     private void saveScreenshot(DialogSession session) {
-        View target = session.dialogBinding.scrollViewProcInfo;
-        int width = target.getWidth();
-        int height = target.getHeight();
-        if (width <= 0 || height <= 0) {
+        View target = session.dialogBinding.listViewProcInfo;
+        int sourceWidth = target.getWidth();
+        int sourceHeight = target.getHeight();
+        if (sourceWidth <= 0 || sourceHeight <= 0) {
             showShortMessage(getString(R.string.screenshot_failed));
             return;
         }
 
+        long pixels = (long) sourceWidth * sourceHeight;
+        float scale = pixels > MAX_SCREENSHOT_PIXELS
+                ? (float) Math.sqrt((double) MAX_SCREENSHOT_PIXELS / pixels)
+                : 1f;
+        int width = Math.max(1, Math.round(sourceWidth * scale));
+        int height = Math.max(1, Math.round(sourceHeight * scale));
         Bitmap bitmap;
         try {
             bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(bitmap);
+            canvas.scale((float) width / sourceWidth, (float) height / sourceHeight);
             target.draw(canvas);
         } catch (RuntimeException | OutOfMemoryError e) {
             showShortMessage(getString(R.string.screenshot_failed));
@@ -348,27 +392,28 @@ public class MainActivity extends Activity {
 
         String name = "procinfo_" + timestamp() + ".png";
         setBusy(true);
+        setDialogActionsEnabled(session, false);
         showLoadingDialog(getString(R.string.loading_save));
         executor.execute(() -> {
             try {
-                ByteArrayOutputStream output = new ByteArrayOutputStream();
-                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
-                    throw new IOException("Unable to encode screenshot");
-                }
-                publishBytesToPictures(name, "image/png", output.toByteArray());
+                publishBitmapToPictures(name, "image/png", bitmap);
                 postToUi(() -> {
                     setBusy(false);
                     dismissLoadingDialog();
+                    setDialogActionsEnabled(session, true);
                     showShortMessage(getString(R.string.screenshot_done, name));
                 });
-            } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            } catch (IOException | RuntimeException e) {
                 postToUi(() -> {
                     setBusy(false);
                     dismissLoadingDialog();
+                    setDialogActionsEnabled(session, true);
                     showShortMessage(getString(R.string.screenshot_failed));
                 });
             } finally {
-                bitmap.recycle();
+                if (!bitmap.isRecycled()) {
+                    bitmap.recycle();
+                }
             }
         });
     }
@@ -388,22 +433,31 @@ public class MainActivity extends Activity {
             try (OutputStream fileOutput = new BufferedOutputStream(new FileOutputStream(temporaryZip));
                  ZipOutputStream zipOutput = new ZipOutputStream(fileOutput)) {
                 for (ProcFileRepository.ProcFileEntry entry : entries) {
-                    String content;
+                    File temporaryContent = File.createTempFile("procinfo_export_", ".tmp", getCacheDir());
+                    String failureMessage = null;
                     try {
-                        content = repository.read(entry, allowRootRequest);
-                        successCount++;
+                        repository.readToFile(entry, temporaryContent, allowRootRequest);
                     } catch (RootProcReader.RootRequiredException e) {
-                        content = getString(R.string.root_required_message);
+                        failureMessage = getString(R.string.root_required_message);
                         failedCount++;
                         allowRootRequest = false;
                     } catch (IOException | RuntimeException e) {
-                        content = getString(R.string.read_failed);
+                        failureMessage = getString(R.string.read_failed);
                         failedCount++;
                     }
+
                     String archiveName = entry.path.substring(1) + ".txt";
                     zipOutput.putNextEntry(new ZipEntry(archiveName));
-                    zipOutput.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    if (failureMessage == null) {
+                        try (InputStream input = new BufferedInputStream(new FileInputStream(temporaryContent), BUFFER_SIZE)) {
+                            copy(input, zipOutput);
+                        }
+                        successCount++;
+                    } else {
+                        zipOutput.write(failureMessage.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    }
                     zipOutput.closeEntry();
+                    temporaryContent.delete();
                 }
                 zipOutput.finish();
                 String zipName = "proc_info_dump_" + timestamp() + ".zip";
@@ -420,7 +474,7 @@ public class MainActivity extends Activity {
                         showShortMessage(getString(R.string.export_done, zipName, finalSuccessCount, finalFailedCount));
                     }
                 });
-            } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            } catch (IOException | RuntimeException e) {
                 postToUi(() -> {
                     setBusy(false);
                     dismissLoadingDialog();
@@ -430,44 +484,16 @@ public class MainActivity extends Activity {
                 if (temporaryZip.exists()) {
                     temporaryZip.delete();
                 }
+                File[] leftovers = getCacheDir().listFiles();
+                if (leftovers != null) {
+                    for (File file : leftovers) {
+                        if (file.getName().startsWith("procinfo_export_")) {
+                            file.delete();
+                        }
+                    }
+                }
             }
         });
-    }
-
-    private void publishBytesToDownloads(String displayName, String mimeType, byte[] data) throws IOException {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
-            values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
-            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ProcInfo/");
-            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
-            Uri uri = getContentResolver().insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
-            if (uri == null) {
-                throw new IOException("Unable to create download entry");
-            }
-            try (OutputStream output = getContentResolver().openOutputStream(uri, "w")) {
-                if (output == null) {
-                    throw new IOException("Unable to open download entry");
-                }
-                output.write(data);
-            } catch (IOException | RuntimeException e) {
-                deleteMediaStoreEntry(uri);
-                throw e;
-            }
-            markMediaStoreEntryPublished(uri);
-            return;
-        }
-
-        File directory = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "ProcInfo");
-        ensureDirectory(directory);
-        File file = new File(directory, displayName);
-        try (OutputStream output = new BufferedOutputStream(new FileOutputStream(file))) {
-            output.write(data);
-        } catch (IOException e) {
-            file.delete();
-            throw e;
-        }
-        scanMedia(file, mimeType);
     }
 
     private void publishFileToDownloads(File source, String displayName, String mimeType) throws IOException {
@@ -508,7 +534,7 @@ public class MainActivity extends Activity {
         scanMedia(target, mimeType);
     }
 
-    private void publishBytesToPictures(String displayName, String mimeType, byte[] data) throws IOException {
+    private void publishBitmapToPictures(String displayName, String mimeType, Bitmap bitmap) throws IOException {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentValues values = new ContentValues();
             values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
@@ -520,10 +546,9 @@ public class MainActivity extends Activity {
                 throw new IOException("Unable to create image entry");
             }
             try (OutputStream output = getContentResolver().openOutputStream(uri, "w")) {
-                if (output == null) {
-                    throw new IOException("Unable to open image entry");
+                if (output == null || !bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                    throw new IOException("Unable to encode screenshot");
                 }
-                output.write(data);
             } catch (IOException | RuntimeException e) {
                 deleteMediaStoreEntry(uri);
                 throw e;
@@ -536,7 +561,9 @@ public class MainActivity extends Activity {
         ensureDirectory(directory);
         File file = new File(directory, displayName);
         try (OutputStream output = new BufferedOutputStream(new FileOutputStream(file))) {
-            output.write(data);
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                throw new IOException("Unable to encode screenshot");
+            }
         } catch (IOException e) {
             file.delete();
             throw e;
@@ -704,13 +731,16 @@ public class MainActivity extends Activity {
 
     private static final class DialogSession {
         final ProcFileRepository.ProcFileEntry entry;
-        final String content;
+        final ProcContentDocument document;
+        final ProcLineAdapter adapter;
         final AlertDialog dialog;
         final DialogProcInfoBinding dialogBinding;
 
-        DialogSession(ProcFileRepository.ProcFileEntry entry, String content, AlertDialog dialog, DialogProcInfoBinding dialogBinding) {
+        DialogSession(ProcFileRepository.ProcFileEntry entry, ProcContentDocument document,
+                      ProcLineAdapter adapter, AlertDialog dialog, DialogProcInfoBinding dialogBinding) {
             this.entry = entry;
-            this.content = content;
+            this.document = document;
+            this.adapter = adapter;
             this.dialog = dialog;
             this.dialogBinding = dialogBinding;
         }
