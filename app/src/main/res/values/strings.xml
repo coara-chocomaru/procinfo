@@ -22,9 +22,9 @@
     <string name="root_enabled">Root reading is enabled</string>
     <string name="root_required_message">Read failed…root access required</string>
     <string name="read_failed">Unable to read this entry</string>
-    <string name="read_stream_not_supported">This entry is a blocking kernel message stream. Reading is disabled to prevent the app from hanging.</string>
     <string name="copy_done">Copied</string>
     <string name="copy_failed">Unable to copy</string>
+    <string name="copy_large_content">This content is too large to copy at once. Use Save to export the complete file.</string>
     <string name="dialog_copy">Copy</string>
     <string name="dialog_save">Save</string>
     <string name="dialog_screenshot">Screenshot</string>
@@ -33,7 +33,9 @@
     <string name="loading_read">Reading</string>
     <string name="loading_save">Saving</string>
     <string name="loading_export">Collecting proc information</string>
-    <string name="content_truncated">The file size limit was reached; remaining content was omitted.</string>
+    <string name="content_stats">%1$d display rows · %2$d bytes · all content available by scrolling</string>
+    <string name="line_loading">Loading…</string>
+    <string name="line_load_failed">Unable to load this line</string>
     <string name="save_done">Saved: %1$s</string>
     <string name="save_failed">Unable to save</string>
     <string name="screenshot_done">Screenshot saved: %1$s</string>
