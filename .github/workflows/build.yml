@@ -3,10 +3,10 @@ name: APK Build debug
 on:
   push:
     branches:
-      - v1.3
+      - v1.3.1
   pull_request:
     branches:
-      - v1.3
+      - v1.3.1
 
 jobs:
   build:
