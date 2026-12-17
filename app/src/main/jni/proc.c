@@ -354,6 +354,11 @@ JNIEXPORT jobjectArray JNICALL Java_com_coara_proc_ProcInfoNative_listRegularFil
             if (entry->d_type == DT_REG) {
                 isRegular = 1;
             }
+#ifdef DT_UNKNOWN
+            else if (entry->d_type == DT_UNKNOWN) {
+                isRegular = 1;
+            }
+#endif
 #endif
         }
 
