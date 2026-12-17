@@ -39,11 +39,14 @@ import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 public class MainActivity extends Activity {
@@ -93,7 +96,7 @@ public class MainActivity extends Activity {
         repository = new ProcFileRepository(this);
 
         binding.btnRefresh.setOnClickListener(view -> refreshEntries());
-        binding.btnExportAll.setOnClickListener(view -> exportAllProcInfo());
+        binding.btnExportAll.setOnClickListener(view -> runWithStoragePermission(this::exportAllProcInfo));
         binding.btnLanguage.setOnClickListener(view -> showLanguageDialog());
         binding.editSearch.addTextChangedListener(new android.text.TextWatcher() {
             @Override
@@ -238,6 +241,10 @@ public class MainActivity extends Activity {
 
     private void showProcInfo(ProcFileRepository.ProcFileEntry entry) {
         if (busy) {
+            return;
+        }
+        if ("/proc/config.gz".equals(entry.path)) {
+            runWithStoragePermission(() -> saveRawProcFile(entry));
             return;
         }
         setBusy(true);
@@ -418,6 +425,44 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void saveRawProcFile(ProcFileRepository.ProcFileEntry entry) {
+        setBusy(true);
+        showLoadingDialog(getString(R.string.loading_save));
+        executor.execute(() -> {
+            File temporaryContent = null;
+            try {
+                temporaryContent = File.createTempFile("procinfo_raw_", ".gz", getCacheDir());
+                repository.readToFile(entry, temporaryContent, true);
+                String name = "config.gz";
+                publishFileToDownloads(temporaryContent, name, "application/gzip");
+                postToUi(() -> {
+                    setBusy(false);
+                    dismissLoadingDialog();
+                    updateRootStatus();
+                    showShortMessage(getString(R.string.save_done, name));
+                });
+            } catch (RootProcReader.RootRequiredException e) {
+                postToUi(() -> {
+                    setBusy(false);
+                    dismissLoadingDialog();
+                    updateRootStatus();
+                    showShortMessage(getString(R.string.root_required_message));
+                });
+            } catch (IOException | RuntimeException e) {
+                postToUi(() -> {
+                    setBusy(false);
+                    dismissLoadingDialog();
+                    updateRootStatus();
+                    showShortMessage(getString(R.string.save_failed));
+                });
+            } finally {
+                if (temporaryContent != null) {
+                    temporaryContent.delete();
+                }
+            }
+        });
+    }
+
     private void exportAllProcInfo() {
         if (busy || allEntries.isEmpty()) {
             return;
@@ -426,40 +471,61 @@ public class MainActivity extends Activity {
         setBusy(true);
         showLoadingDialog(getString(R.string.loading_export));
         executor.execute(() -> {
-            File temporaryZip = new File(getCacheDir(), "procinfo_" + timestamp() + ".zip");
+            File temporaryZip = null;
             int successCount = 0;
             int failedCount = 0;
             boolean allowRootRequest = true;
-            try (OutputStream fileOutput = new BufferedOutputStream(new FileOutputStream(temporaryZip));
-                 ZipOutputStream zipOutput = new ZipOutputStream(fileOutput)) {
-                for (ProcFileRepository.ProcFileEntry entry : entries) {
-                    File temporaryContent = File.createTempFile("procinfo_export_", ".tmp", getCacheDir());
-                    String failureMessage = null;
-                    try {
-                        repository.readToFile(entry, temporaryContent, allowRootRequest);
-                    } catch (RootProcReader.RootRequiredException e) {
-                        failureMessage = getString(R.string.root_required_message);
-                        failedCount++;
-                        allowRootRequest = false;
-                    } catch (IOException | RuntimeException e) {
-                        failureMessage = getString(R.string.read_failed);
-                        failedCount++;
+            ArrayList<String> failedPaths = new ArrayList<>();
+            try {
+                temporaryZip = File.createTempFile("procinfo_export_", ".zip", getCacheDir());
+                try (OutputStream fileOutput = new BufferedOutputStream(new FileOutputStream(temporaryZip), BUFFER_SIZE);
+                     ZipOutputStream zipOutput = new ZipOutputStream(fileOutput)) {
+                    byte[] buffer = new byte[BUFFER_SIZE];
+                    for (ProcFileRepository.ProcFileEntry entry : entries) {
+                        File temporaryContent = File.createTempFile("procinfo_export_item_", ".tmp", getCacheDir());
+                        boolean readable = false;
+                        try {
+                            repository.readToFile(entry, temporaryContent, allowRootRequest);
+                            readable = true;
+                        } catch (RootProcReader.RootRequiredException e) {
+                            allowRootRequest = false;
+                            failedCount++;
+                            failedPaths.add(entry.path + " : " + getString(R.string.root_required_message));
+                        } catch (IOException | RuntimeException e) {
+                            failedCount++;
+                            failedPaths.add(entry.path + " : " + getString(R.string.read_failed));
+                        }
+
+                        try {
+                            if (readable) {
+                                String archiveName = getArchiveEntryName(entry);
+                                zipOutput.putNextEntry(new ZipEntry(archiveName));
+                                long copied = 0L;
+                                try (InputStream input = new FileInputStream(temporaryContent)) {
+                                    int count;
+                                    while ((count = input.read(buffer)) != -1) {
+                                        zipOutput.write(buffer, 0, count);
+                                        copied += count;
+                                    }
+                                }
+                                zipOutput.closeEntry();
+                                if (copied != temporaryContent.length()) {
+                                    throw new IOException("Proc entry changed while exporting");
+                                }
+                                successCount++;
+                            }
+                        } finally {
+                            temporaryContent.delete();
+                        }
                     }
 
-                    String archiveName = entry.path.substring(1) + ".txt";
-                    zipOutput.putNextEntry(new ZipEntry(archiveName));
-                    if (failureMessage == null) {
-                        try (InputStream input = new BufferedInputStream(new FileInputStream(temporaryContent), BUFFER_SIZE)) {
-                            copy(input, zipOutput);
-                        }
-                        successCount++;
-                    } else {
-                        zipOutput.write(failureMessage.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    }
+                    String report = buildExportReport(entries.size(), successCount, failedCount, failedPaths);
+                    zipOutput.putNextEntry(new ZipEntry("EXPORT_REPORT.txt"));
+                    zipOutput.write(report.getBytes(java.nio.charset.StandardCharsets.UTF_8));
                     zipOutput.closeEntry();
-                    temporaryContent.delete();
                 }
-                zipOutput.finish();
+
+                validateZipArchive(temporaryZip);
                 String zipName = "proc_info_dump_" + timestamp() + ".zip";
                 publishFileToDownloads(temporaryZip, zipName, "application/zip");
                 int finalSuccessCount = successCount;
@@ -468,32 +534,78 @@ public class MainActivity extends Activity {
                     setBusy(false);
                     dismissLoadingDialog();
                     updateRootStatus();
-                    if (finalSuccessCount == 0 && finalFailedCount > 0) {
-                        showShortMessage(getString(R.string.root_required_message));
-                    } else {
-                        showShortMessage(getString(R.string.export_done, zipName, finalSuccessCount, finalFailedCount));
-                    }
+                    showShortMessage(getString(R.string.export_done, zipName, finalSuccessCount, finalFailedCount));
                 });
             } catch (IOException | RuntimeException e) {
                 postToUi(() -> {
                     setBusy(false);
                     dismissLoadingDialog();
+                    updateRootStatus();
                     showShortMessage(getString(R.string.export_failed));
                 });
             } finally {
-                if (temporaryZip.exists()) {
+                if (temporaryZip != null) {
                     temporaryZip.delete();
-                }
-                File[] leftovers = getCacheDir().listFiles();
-                if (leftovers != null) {
-                    for (File file : leftovers) {
-                        if (file.getName().startsWith("procinfo_export_")) {
-                            file.delete();
-                        }
-                    }
                 }
             }
         });
+    }
+
+    private String getArchiveEntryName(ProcFileRepository.ProcFileEntry entry) {
+        String name = entry.path.substring(1);
+        if ("/proc/config.gz".equals(entry.path)) {
+            return name;
+        }
+        return name + ".txt";
+    }
+
+    private String buildExportReport(int totalCount, int successCount, int failedCount, List<String> failedPaths) {
+        StringBuilder report = new StringBuilder();
+        report.append("ProcInfo export\n");
+        report.append("Total entries: ").append(totalCount).append('\n');
+        report.append("Saved entries: ").append(successCount).append('\n');
+        report.append("Failed entries: ").append(failedCount).append('\n');
+        report.append("Root access: ").append(repository.isRootAuthorized() ? "authorized" : "not authorized or not required").append('\n');
+        if (!failedPaths.isEmpty()) {
+            report.append("\nFailed paths\n");
+            for (String failedPath : failedPaths) {
+                report.append(failedPath).append('\n');
+            }
+        }
+        return report.toString();
+    }
+
+    private void validateZipArchive(File archive) throws IOException {
+        if (archive == null || !archive.isFile() || archive.length() < 22L) {
+            throw new IOException("ZIP archive is incomplete");
+        }
+        int entryCount = 0;
+        byte[] buffer = new byte[BUFFER_SIZE];
+        try (ZipFile zipFile = new ZipFile(archive)) {
+            Enumeration<? extends ZipEntry> entries = zipFile.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                CRC32 crc = new CRC32();
+                long byteCount = 0L;
+                try (InputStream input = zipFile.getInputStream(entry)) {
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        crc.update(buffer, 0, count);
+                        byteCount += count;
+                    }
+                }
+                if (entry.getSize() != byteCount || entry.getCrc() != crc.getValue()) {
+                    throw new IOException("ZIP entry verification failed: " + entry.getName());
+                }
+                entryCount++;
+            }
+        }
+        if (entryCount == 0) {
+            throw new IOException("ZIP archive contains no files");
+        }
     }
 
     private void publishFileToDownloads(File source, String displayName, String mimeType) throws IOException {
@@ -512,7 +624,10 @@ public class MainActivity extends Activity {
                 if (output == null) {
                     throw new IOException("Unable to open download entry");
                 }
-                copy(input, output);
+                long copied = copy(input, output);
+                if (copied != source.length()) {
+                    throw new IOException("Saved file size mismatch");
+                }
             } catch (IOException | RuntimeException e) {
                 deleteMediaStoreEntry(uri);
                 throw e;
@@ -526,10 +641,16 @@ public class MainActivity extends Activity {
         File target = new File(directory, displayName);
         try (InputStream input = new BufferedInputStream(new FileInputStream(source), BUFFER_SIZE);
              OutputStream output = new BufferedOutputStream(new FileOutputStream(target))) {
-            copy(input, output);
+            long copied = copy(input, output);
+            if (copied != source.length()) {
+                throw new IOException("Saved file size mismatch");
+            }
         } catch (IOException e) {
             target.delete();
             throw e;
+        } catch (RuntimeException e) {
+            target.delete();
+            throw new IOException("Unable to save file", e);
         }
         scanMedia(target, mimeType);
     }
@@ -709,13 +830,16 @@ public class MainActivity extends Activity {
                 null);
     }
 
-    private void copy(InputStream input, OutputStream output) throws IOException {
+    private long copy(InputStream input, OutputStream output) throws IOException {
         byte[] buffer = new byte[BUFFER_SIZE];
+        long total = 0L;
         int count;
         while ((count = input.read(buffer)) != -1) {
             output.write(buffer, 0, count);
+            total += count;
         }
         output.flush();
+        return total;
     }
 
     @Override

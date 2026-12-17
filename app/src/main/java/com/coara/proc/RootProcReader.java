@@ -112,7 +112,11 @@ public final class RootProcReader {
             } catch (ProcEntryReadException e) {
                 deleteQuietly(contentFile);
                 deleteQuietly(indexFile);
-                throw e;
+                try {
+                    return readDirect(path, contentFile, indexFile);
+                } catch (IOException directError) {
+                    throw new IOException("The proc entry is unavailable through root and direct access", directError);
+                }
             } catch (IOException e) {
                 deleteQuietly(contentFile);
                 deleteQuietly(indexFile);
@@ -172,7 +176,11 @@ public final class RootProcReader {
                 return readWithSu(path, destination, null);
             } catch (ProcEntryReadException e) {
                 deleteQuietly(destination);
-                throw e;
+                try {
+                    return readDirect(path, destination, null);
+                } catch (IOException directError) {
+                    throw new IOException("The proc entry is unavailable through root and direct access", directError);
+                }
             } catch (IOException e) {
                 deleteQuietly(destination);
                 preferences.edit().putBoolean(KEY_ROOT_AUTHORIZED, false).apply();
@@ -217,7 +225,7 @@ public final class RootProcReader {
 
     private TransferResult readWithSu(String path, File destination, File indexFile) throws IOException {
         String actualPath = mapSelfPath(path);
-        String command = "exec /system/bin/cat " + shellQuote(actualPath) + " 2>/dev/null";
+        String command = "exec cat " + shellQuote(actualPath) + " 2>/dev/null";
         return runSuStream(command, destination, indexFile);
     }
 
@@ -225,8 +233,9 @@ public final class RootProcReader {
         java.lang.Process process;
         try {
             process = new ProcessBuilder(findSuBinary(), "-c", command)
-                    .redirectErrorStream(true)
+                    .redirectErrorStream(false)
                     .start();
+            process.getOutputStream().close();
         } catch (IOException | SecurityException e) {
             throw new IOException("su is unavailable", e);
         }
@@ -236,18 +245,28 @@ public final class RootProcReader {
                 return transfer(input, destination, indexFile);
             }
         });
+        FutureTask<Void> errorCollector = new FutureTask<>(() -> {
+            drainErrorStream(process.getErrorStream());
+            return null;
+        });
         Thread readerThread = new Thread(collector, "ProcInfoRootStream");
+        Thread errorThread = new Thread(errorCollector, "ProcInfoRootErrorStream");
         readerThread.setDaemon(true);
+        errorThread.setDaemon(true);
         readerThread.start();
+        errorThread.start();
 
         try {
             if (!waitForStreamExit(process, collector, ROOT_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 process.destroy();
                 closeQuietly(process.getInputStream());
+                closeQuietly(process.getErrorStream());
                 collector.cancel(true);
+                errorCollector.cancel(true);
                 throw new IOException("Root proc read timed out");
             }
             TransferResult result = collector.get();
+            errorCollector.get(3L, TimeUnit.SECONDS);
             if (process.exitValue() != 0) {
                 throw new ProcEntryReadException();
             }
@@ -255,17 +274,29 @@ public final class RootProcReader {
         } catch (InterruptedException e) {
             process.destroy();
             closeQuietly(process.getInputStream());
+            closeQuietly(process.getErrorStream());
             collector.cancel(true);
+            errorCollector.cancel(true);
             Thread.currentThread().interrupt();
             throw new IOException("Root proc read interrupted", e);
-        } catch (ExecutionException e) {
+        } catch (ExecutionException | TimeoutException e) {
             process.destroy();
             closeQuietly(process.getInputStream());
+            closeQuietly(process.getErrorStream());
             collector.cancel(true);
+            errorCollector.cancel(true);
             throw new IOException("Unable to stream root proc data", e);
         } finally {
             if (!hasExited(process)) {
                 process.destroy();
+            }
+        }
+    }
+
+    private void drainErrorStream(InputStream input) throws IOException {
+        try (InputStream error = input) {
+            byte[] buffer = new byte[4096];
+            while (error.read(buffer) != -1) {
             }
         }
     }
@@ -481,37 +512,52 @@ public final class RootProcReader {
         java.lang.Process process;
         try {
             process = new ProcessBuilder(findSuBinary(), "-c", command)
-                    .redirectErrorStream(true)
+                    .redirectErrorStream(false)
                     .start();
+            process.getOutputStream().close();
         } catch (IOException | SecurityException e) {
             throw new IOException("su is unavailable", e);
         }
 
         FutureTask<CommandResult> collector = new FutureTask<>(() -> collectOutput(process, maxBytes));
+        FutureTask<Void> errorCollector = new FutureTask<>(() -> {
+            drainErrorStream(process.getErrorStream());
+            return null;
+        });
         Thread readerThread = new Thread(collector, "ProcInfoSuControl");
+        Thread errorThread = new Thread(errorCollector, "ProcInfoSuControlError");
         readerThread.setDaemon(true);
+        errorThread.setDaemon(true);
         readerThread.start();
+        errorThread.start();
 
         try {
             if (!waitForExit(process, timeoutSeconds, TimeUnit.SECONDS)) {
                 process.destroy();
                 closeQuietly(process.getInputStream());
+                closeQuietly(process.getErrorStream());
                 collector.cancel(true);
+                errorCollector.cancel(true);
                 throw new IOException("su command timed out");
             }
             CommandResult output = collector.get(3L, TimeUnit.SECONDS);
+            errorCollector.get(3L, TimeUnit.SECONDS);
             output.exitCode = process.exitValue();
             return output;
         } catch (InterruptedException e) {
             process.destroy();
             closeQuietly(process.getInputStream());
+            closeQuietly(process.getErrorStream());
             collector.cancel(true);
+            errorCollector.cancel(true);
             Thread.currentThread().interrupt();
             throw new IOException("su command interrupted", e);
         } catch (ExecutionException | TimeoutException e) {
             process.destroy();
             closeQuietly(process.getInputStream());
+            closeQuietly(process.getErrorStream());
             collector.cancel(true);
+            errorCollector.cancel(true);
             throw new IOException("Unable to read su output", e);
         } finally {
             if (!hasExited(process)) {
